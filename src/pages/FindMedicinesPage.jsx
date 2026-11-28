@@ -5,10 +5,18 @@ import { MedicineCard } from '../components/medicines/MedicineCard';
 import { RequestAssistanceModal } from '../components/medicines/RequestAssistanceModal';
 
 /**
- * Searchable and filterable catalog of verified partner medicine assistance listings.
+ * Searchable and filterable catalog of verified partner medicine inventory.
  */
 export function FindMedicinesPage() {
-  const { listings, searchQuery, setSearchQuery } = useMedShare();
+  const {
+    listings,
+    listingsLoading,
+    listingsError,
+    listingsSource,
+    refreshPublicInventory,
+    searchQuery,
+    setSearchQuery,
+  } = useMedShare();
   const [availabilityFilter, setAvailabilityFilter] = useState('All');
   const [locationFilter, setLocationFilter] = useState('All');
   const [orgTypeFilter, setOrgTypeFilter] = useState('All');
@@ -58,18 +66,29 @@ export function FindMedicinesPage() {
             Find Medicines
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Search verified hospital, pharmacy, and NGO assistance stock (mock demonstration data).
+            {listingsSource === 'supabase'
+              ? 'Live available stock from verified hospitals, pharmacies, and NGOs.'
+              : 'Showing demo reference listings until inventory migration 003 is deployed.'}
           </p>
         </div>
-        <div className="rounded-xl border border-clinical-100 bg-clinical-50 px-3.5 py-2 text-xs font-medium text-clinical-900">
-          {filteredListings.length} of {listings.length} verified listings shown
+        <div className="flex items-center gap-2">
+          <div className="rounded-xl border border-clinical-100 bg-clinical-50 px-3.5 py-2 text-xs font-medium text-clinical-900">
+            {filteredListings.length} of {listings.length} listings shown
+          </div>
+          <button
+            type="button"
+            onClick={() => refreshPublicInventory()}
+            disabled={listingsLoading}
+            className="cursor-pointer rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            Refresh
+          </button>
         </div>
       </div>
 
       {/* Search & Filters */}
       <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
         <div className="grid gap-3 md:grid-cols-12">
-          {/* Medicine Name Search */}
           <div className="relative md:col-span-5">
             <label htmlFor="find-med-search" className="sr-only">
               Search by medicine name
@@ -85,7 +104,6 @@ export function FindMedicinesPage() {
             />
           </div>
 
-          {/* Availability Filter */}
           <div className="md:col-span-2">
             <label htmlFor="filter-availability" className="sr-only">
               Filter by availability
@@ -102,7 +120,6 @@ export function FindMedicinesPage() {
             </select>
           </div>
 
-          {/* Location Filter */}
           <div className="md:col-span-3">
             <label htmlFor="filter-location" className="sr-only">
               Filter by location
@@ -115,13 +132,12 @@ export function FindMedicinesPage() {
             >
               {locations.map((loc) => (
                 <option key={loc} value={loc}>
-                  {loc === 'All' ? 'All Locations' : loc}
+                  {loc === 'All' ? 'All Locations / Batches' : loc}
                 </option>
               ))}
             </select>
           </div>
 
-          {/* Organization Type Filter */}
           <div className="md:col-span-2">
             <label htmlFor="filter-org-type" className="sr-only">
               Filter by organization type
@@ -161,7 +177,13 @@ export function FindMedicinesPage() {
       </div>
 
       {/* Results Grid */}
-      {filteredListings.length > 0 ? (
+      {listingsLoading ? (
+        <p className="mt-8 text-sm text-slate-500">Loading verified inventory...</p>
+      ) : listingsError ? (
+        <div className="mt-8 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-950">
+          {listingsError}
+        </div>
+      ) : filteredListings.length > 0 ? (
         <div className="mt-8 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
           {filteredListings.map((listing) => (
             <MedicineCard
@@ -174,18 +196,24 @@ export function FindMedicinesPage() {
       ) : (
         <div className="mt-10 rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 p-12 text-center">
           <p className="font-display text-lg font-semibold text-slate-900">
-            No matching verified medicines found
+            {listings.length === 0
+              ? 'No verified organization inventory listed yet'
+              : 'No matching verified medicines found'}
           </p>
           <p className="mt-1 text-sm text-slate-600">
-            Try clearing one of your location or availability filters to view all demo inventory.
+            {listings.length === 0
+              ? 'Verified hospitals, pharmacies, and NGOs can publish available stock from their Organization Workspace.'
+              : 'Try clearing one of your filters to view all available listings.'}
           </p>
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="mt-4 cursor-pointer rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
-          >
-            Reset Filters
-          </button>
+          {listings.length > 0 && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="mt-4 cursor-pointer rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+            >
+              Reset Filters
+            </button>
+          )}
         </div>
       )}
 

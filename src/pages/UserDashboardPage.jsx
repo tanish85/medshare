@@ -66,7 +66,10 @@ export function UserDashboardPage() {
     requests,
     requestsLoading,
     requestsError,
+    myRequestHistory,
     refreshRequests,
+    organizations,
+    isAdmin,
     activityLog,
     navigateTo,
   } = useMedShare();
@@ -447,13 +450,33 @@ export function UserDashboardPage() {
                 <p className="mt-1">
                   Submit an organization registration for platform administrator verification.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => navigateTo('register-organization')}
-                  className="mt-3 cursor-pointer rounded-xl border border-clinical-200 bg-white px-3.5 py-2 text-xs font-semibold text-clinical-800 transition-colors hover:bg-clinical-100/60"
-                >
-                  Register Organization &rarr;
-                </button>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('register-organization')}
+                    className="cursor-pointer rounded-xl border border-clinical-200 bg-white px-3.5 py-2 text-xs font-semibold text-clinical-800 transition-colors hover:bg-clinical-100/60"
+                  >
+                    Register Organization &rarr;
+                  </button>
+                  {organizations.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('org-workspace')}
+                      className="cursor-pointer rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+                    >
+                      Org Workspace &rarr;
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('admin')}
+                      className="cursor-pointer rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+                    >
+                      Admin Console &rarr;
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="rounded-2xl border border-emerald-100 bg-emerald-50/60 p-5 text-xs leading-relaxed text-slate-700">
@@ -660,30 +683,55 @@ export function UserDashboardPage() {
               </div>
             ) : (
               <div className="mt-4 space-y-3">
-                {requests.map((req) => (
-                  <div
-                    key={req.id}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200/80 p-4 sm:flex-row sm:items-center"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-display text-base font-bold text-slate-900">
-                          {req.medicine_name}
-                          {req.strength ? (
-                            <span className="ml-1.5 font-semibold text-emerald-700">
-                              {req.strength}
-                            </span>
-                          ) : null}
-                        </h3>
-                        <StatusBadge label={req.status || 'submitted'} />
+                {requests.map((req) => {
+                  const reqHistory = myRequestHistory.filter((h) => h.request_id === req.id);
+                  return (
+                    <div
+                      key={req.id}
+                      className="rounded-xl border border-slate-200/80 p-4"
+                    >
+                      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-display text-base font-bold text-slate-900">
+                              {req.medicine_name}
+                              {req.strength ? (
+                                <span className="ml-1.5 font-semibold text-emerald-700">
+                                  {req.strength}
+                                </span>
+                              ) : null}
+                            </h3>
+                            <StatusBadge label={req.status || 'submitted'} />
+                          </div>
+                          <p className="mt-1 text-xs text-slate-600">
+                            Quantity: <strong>{req.quantity}</strong> · Submitted{' '}
+                            {formatCreatedAtDate(req.created_at)}
+                          </p>
+                        </div>
                       </div>
-                      <p className="mt-1 text-xs text-slate-600">
-                        Quantity: <strong>{req.quantity}</strong> · Submitted{' '}
-                        {formatCreatedAtDate(req.created_at)}
-                      </p>
+
+                      {reqHistory.length > 0 && (
+                        <div className="mt-3 border-t border-slate-100 pt-2.5">
+                          <p className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+                            Organization Review History
+                          </p>
+                          <ul className="mt-1.5 space-y-1 text-xs text-slate-600">
+                            {reqHistory.map((h) => (
+                              <li key={h.history_id} className="flex flex-wrap items-center gap-2">
+                                <StatusBadge label={h.action} />
+                                <span className="font-medium text-slate-800">
+                                  {h.organization_name}
+                                </span>
+                                <span>· {formatCreatedAtDate(h.created_at)}</span>
+                                {h.notes && <span className="text-slate-500">— {h.notes}</span>}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

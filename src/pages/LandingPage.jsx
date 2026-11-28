@@ -22,7 +22,7 @@ const QUICK_SEARCH_TERMS = ['Metformin', 'Salbutamol', 'Omeprazole', 'Amlodipine
  * and trust/safety commitments.
  */
 export function LandingPage() {
-  const { listings, navigateTo } = useMedShare();
+  const { listings, listingsSource, navigateTo } = useMedShare();
   const [heroSearch, setHeroSearch] = useState('');
   const [selectedListing, setSelectedListing] = useState(null);
 
@@ -210,7 +210,9 @@ export function LandingPage() {
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
               <span className="text-xs font-semibold tracking-wider text-clinical-700 uppercase">
-                Verified Assistance Inventory (Mock Data)
+                {listingsSource === 'supabase'
+                  ? 'Verified Assistance Inventory (Live)'
+                  : 'Verified Assistance Inventory (Demo Reference)'}
               </span>
               <h2 className="mt-1.5 font-display text-2xl font-bold text-slate-900 sm:text-3xl">
                 Featured medicine listings
@@ -230,15 +232,22 @@ export function LandingPage() {
             </button>
           </div>
 
-          <div className="mt-8 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {featuredListings.map((listing) => (
-              <MedicineCard
-                key={listing.id}
-                listing={listing}
-                onRequest={(item) => setSelectedListing(item)}
-              />
-            ))}
-          </div>
+          {featuredListings.length > 0 ? (
+            <div className="mt-8 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {featuredListings.map((listing) => (
+                <MedicineCard
+                  key={listing.id}
+                  listing={listing}
+                  onRequest={(item) => setSelectedListing(item)}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="mt-8 rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+              No verified organization inventory has been published yet. Verified partners can add
+              medicine stock from the Organization Workspace.
+            </div>
+          )}
         </div>
       </section>
 

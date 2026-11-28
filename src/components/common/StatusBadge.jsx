@@ -12,6 +12,8 @@ const STATUS_TO_TONE = {
   approved: 'emerald',
   verified: 'emerald',
   active: 'emerald',
+  accepted: 'emerald',
+  fulfilled: 'emerald',
   cleared: 'emerald',
   'cleared by partner pharmacist': 'emerald',
   'approved for partner pickup': 'emerald',

@@ -7,6 +7,8 @@ import { DonateMedicinesPage } from './pages/DonateMedicinesPage';
 import { AiVerificationPage } from './pages/AiVerificationPage';
 import { UserDashboardPage } from './pages/UserDashboardPage';
 import { OrganizationRegisterPage } from './pages/OrganizationRegisterPage';
+import { AdminVerificationPage } from './pages/AdminVerificationPage';
+import { OrganizationWorkspacePage } from './pages/OrganizationWorkspacePage';
 
 function ActivePageView() {
   const { activePage } = useMedShare();
@@ -20,6 +22,10 @@ function ActivePageView() {
       return <AiVerificationPage />;
     case 'register-organization':
       return <OrganizationRegisterPage />;
+    case 'org-workspace':
+      return <OrganizationWorkspacePage />;
+    case 'admin':
+      return <AdminVerificationPage />;
     case 'dashboard':
       return <UserDashboardPage />;
     case 'home':

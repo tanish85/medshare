@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useMedShare } from '../hooks/useMedShare';
+import { extractMedicineLabelFromImage } from '../services/ocrService';
 import {
   AlertTriangleIcon,
   ArrowRightIcon,
@@ -10,6 +11,7 @@ import {
   UploadIcon,
 } from '../components/common/Icons';
 import { StatusBadge } from '../components/common/StatusBadge';
+import { OcrReviewPanel } from '../components/common/OcrReviewPanel';
 
 const PARTNER_FACILITIES = [
   'St. Jude Community Hospital Pharmacy (Austin, TX)',
@@ -74,6 +76,16 @@ export function DonateMedicinesPage() {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [latestResult, setLatestResult] = useState(null);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrError, setOcrError] = useState('');
+  const [ocrResult, setOcrResult] = useState(null);
+  const [ocrDraft, setOcrDraft] = useState({
+    medicineName: '',
+    strength: '',
+    dosageForm: '',
+    batchNumber: '',
+    expiryDate: '',
+  });
 
   const handleFieldChange = (field) => (e) => {
     const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
@@ -107,6 +119,45 @@ export function DonateMedicinesPage() {
       imageFileName: 'sample_sealed_pack_demo.svg',
     }));
     setFormError('');
+    setOcrResult(null);
+    setOcrError('');
+  };
+
+  const handleRunOcr = async () => {
+    if (ocrLoading) return;
+    setOcrError('');
+    setOcrLoading(true);
+    try {
+      const result = await extractMedicineLabelFromImage({
+        fileName: form.imageFileName,
+        dataUrl: form.imagePreviewUrl,
+      });
+      setOcrResult(result);
+      setOcrDraft({
+        medicineName: result.extracted.medicineName || '',
+        strength: result.extracted.strength || '',
+        dosageForm: result.extracted.dosageForm || '',
+        batchNumber: result.extracted.batchNumber || '',
+        expiryDate: result.extracted.expiryDate || '',
+      });
+    } catch (error) {
+      setOcrError(error?.message || 'Unable to extract label information.');
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
+  const handleApplyOcrDraft = () => {
+    setForm((prev) => ({
+      ...prev,
+      medicineName: ocrDraft.medicineName.trim() || prev.medicineName,
+      strength: ocrDraft.strength.trim() || prev.strength,
+      dosageForm: DOSAGE_FORMS.includes(ocrDraft.dosageForm)
+        ? ocrDraft.dosageForm
+        : prev.dosageForm,
+      batchNumber: ocrDraft.batchNumber.trim() || prev.batchNumber,
+      expiryDate: ocrDraft.expiryDate || prev.expiryDate,
+    }));
   };
 
   const handleSubmit = async (e) => {
@@ -396,17 +447,28 @@ export function DonateMedicinesPage() {
                     alt="Uploaded medicine packaging preview"
                     className="mx-auto max-h-48 rounded-xl border border-slate-200 object-contain shadow-xs"
                   />
-                  <div className="flex items-center justify-center gap-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-center gap-3 text-xs">
                     <span className="font-medium text-slate-700">{form.imageFileName}</span>
                     <button
                       type="button"
-                      onClick={() =>
+                      disabled={ocrLoading}
+                      onClick={handleRunOcr}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                    >
+                      <SparklesIcon className="h-3.5 w-3.5" />
+                      {ocrLoading ? 'Extracting...' : 'Extract Label (OCR)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setForm((prev) => ({
                           ...prev,
                           imagePreviewUrl: '',
                           imageFileName: '',
-                        }))
-                      }
+                        }));
+                        setOcrResult(null);
+                        setOcrError('');
+                      }}
                       className="cursor-pointer font-semibold text-amber-700 hover:underline"
                     >
                       Remove image
@@ -434,6 +496,22 @@ export function DonateMedicinesPage() {
                 </label>
               )}
             </div>
+
+            {ocrError && (
+              <p role="alert" className="mt-2 text-xs text-amber-800">
+                {ocrError}
+              </p>
+            )}
+
+            <OcrReviewPanel
+              ocrResult={ocrResult}
+              ocrDraft={ocrDraft}
+              onDraftChange={(field, value) =>
+                setOcrDraft((prev) => ({ ...prev, [field]: value }))
+              }
+              actionLabel="Apply Reviewed Fields to Form"
+              onAction={handleApplyOcrDraft}
+            />
           </div>
 
           <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">

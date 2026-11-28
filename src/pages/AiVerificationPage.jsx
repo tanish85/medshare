@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { useMedShare } from '../hooks/useMedShare';
+import { extractMedicineLabelFromImage, isOcrApiConfigured } from '../services/ocrService';
 import {
   AlertTriangleIcon,
   BuildingIcon,
@@ -8,8 +10,10 @@ import {
   PillIcon,
   ShieldCheckIcon,
   SparklesIcon,
+  UploadIcon,
 } from '../components/common/Icons';
 import { StatusBadge } from '../components/common/StatusBadge';
+import { OcrReviewPanel } from '../components/common/OcrReviewPanel';
 
 /**
  * Simulated AI Verification Dashboard clearly distinguishing demo automated pre-screening
@@ -28,9 +32,62 @@ export function AiVerificationPage() {
     verificationQueue.find((item) => item.id === selectedVerificationId) ||
     verificationQueue[0];
 
+  const [ocrUpload, setOcrUpload] = useState({ fileName: '', dataUrl: '' });
+  const [ocrRunning, setOcrRunning] = useState(false);
+  const [ocrError, setOcrError] = useState('');
+  const [ocrOutput, setOcrOutput] = useState(null);
+  const [reviewedDraft, setReviewedDraft] = useState({
+    medicineName: '',
+    strength: '',
+    batchNumber: '',
+    expiryDate: '',
+  });
+  const [humanConfirmed, setHumanConfirmed] = useState(false);
+
   if (!activeDonation) return null;
 
   const { simulatedChecks } = activeDonation;
+
+  const handleOcrFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setOcrError('Please upload an image file (PNG, JPG, WEBP).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setOcrUpload({
+        fileName: file.name,
+        dataUrl: typeof reader.result === 'string' ? reader.result : '',
+      });
+      setOcrError('');
+      setOcrOutput(null);
+      setHumanConfirmed(false);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRunImageOcr = async () => {
+    if (ocrRunning) return;
+    setOcrError('');
+    setHumanConfirmed(false);
+    setOcrRunning(true);
+    try {
+      const res = await extractMedicineLabelFromImage(ocrUpload);
+      setOcrOutput(res);
+      setReviewedDraft({
+        medicineName: res.extracted.medicineName || '',
+        strength: res.extracted.strength || '',
+        batchNumber: res.extracted.batchNumber || '',
+        expiryDate: res.extracted.expiryDate || '',
+      });
+    } catch (err) {
+      setOcrError(err?.message || 'OCR extraction failed.');
+    } finally {
+      setOcrRunning(false);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -265,6 +322,69 @@ export function AiVerificationPage() {
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* Interactive OCR Foundation Sandbox (Isolated Service Layer) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="flex flex-col justify-between gap-2 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  OCR Label Extraction &amp; Human Review
+                </h2>
+                <p className="text-xs text-slate-600">
+                  {isOcrApiConfigured()
+                    ? 'External OCR endpoint configured. Extracted fields require human verification.'
+                    : 'No external OCR credentials configured — running clearly labeled demo/manual fallback.'}
+                </p>
+              </div>
+              <StatusBadge
+                label={isOcrApiConfigured() ? 'OCR Endpoint Ready' : 'Demo / Manual Fallback'}
+                tone="blue"
+              />
+            </div>
+
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100">
+                <UploadIcon className="h-4 w-4 text-emerald-700" />
+                <span>{ocrUpload.fileName || 'Choose Medicine Packaging Image'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleOcrFileChange}
+                  className="sr-only"
+                />
+              </label>
+
+              <button
+                type="button"
+                disabled={!ocrUpload.fileName || ocrRunning}
+                onClick={handleRunImageOcr}
+                className="cursor-pointer rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {ocrRunning ? 'Extracting Text...' : 'Run OCR Extraction'}
+              </button>
+            </div>
+
+            {ocrError && (
+              <p role="alert" className="mt-3 text-xs text-amber-800">
+                {ocrError}
+              </p>
+            )}
+
+            <OcrReviewPanel
+              ocrResult={ocrOutput}
+              ocrDraft={reviewedDraft}
+              onDraftChange={(field, value) =>
+                setReviewedDraft((prev) => ({ ...prev, [field]: value }))
+              }
+              actionLabel="Mark Fields Reviewed by Human"
+              onAction={() => setHumanConfirmed(true)}
+              actionNote={
+                humanConfirmed
+                  ? 'Reviewed locally (still requires physical pharmacist inspection).'
+                  : ''
+              }
+            />
           </div>
         </section>
       </div>

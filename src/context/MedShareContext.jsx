@@ -6,8 +6,62 @@ import {
   INITIAL_DONATIONS,
   MEDICINE_LISTINGS,
 } from '../constants/mockData';
+import {
+  addOrgInventoryRpc,
+  adminReviewOrganizationRpc,
+  adminUpdateMembershipRpc,
+  checkIsPlatformAdmin,
+  fetchAdminOrganizations,
+  fetchMyOrganizations,
+  fetchMyRequestHistory,
+  fetchOrgInventory,
+  fetchOrgMatchedRequests,
+  fetchUserAssistanceRequests,
+  fetchUserDonations,
+  fetchUserProfile,
+  fetchVerifiedPublicInventory,
+  formatSupabaseAuthError,
+  formatSupabaseRpcError,
+  insertUserAssistanceRequest,
+  insertUserDonation,
+  isMissingMigrationObjectError,
+  registerOrganizationRpc,
+  reviewAssistanceRequestRpc,
+  updateOrgInventoryRpc,
+  updateUserProfileDisplayName,
+} from '../services/medshareApi';
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+function formatOrgTypeLabel(orgType) {
+  const lower = (orgType || '').toLowerCase();
+  if (lower === 'ngo') return 'NGO';
+  if (lower === 'hospital') return 'Hospital';
+  if (lower === 'pharmacy') return 'Pharmacy';
+  return orgType || 'Partner';
+}
+
+function normalizeVerifiedListing(row) {
+  return {
+    id: row.inventory_id,
+    organizationId: row.organization_id,
+    name: row.medicine_name,
+    strength: row.strength,
+    dosageForm: row.dosage_form || 'Tablets',
+    category: row.prescription_required ? 'Prescription Stock' : 'OTC Verified Stock',
+    organizationName: row.organization_name,
+    organizationType: formatOrgTypeLabel(row.organization_type),
+    location: row.batch_reference ? `Batch ${row.batch_reference}` : 'Verified Partner Facility',
+    availability: row.quantity <= 10 ? 'Low Stock' : 'Available',
+    unitsAvailable: row.quantity,
+    expiryDate: row.expiry_date,
+    batchReference: row.batch_reference || '',
+    prescriptionRequired: Boolean(row.prescription_required),
+    storageRequirement: row.storage_requirement || 'Standard partner storage',
+    verifiedBy: `${formatOrgTypeLabel(row.organization_type)} Partner`,
+    isLiveDb: true,
+  };
+}
 
 function buildSimulatedChecks({ medicineName, batchNumber, expiryDate, hasImage }) {
   const trimmedName = medicineName.trim();
@@ -77,51 +131,116 @@ function deriveVerificationStatus(checks) {
   return 'Pre-Screened — Awaiting Pharmacist';
 }
 
-function formatSupabaseRpcError(error, fallbackMessage) {
-  const message = error?.message || fallbackMessage;
-  if (
-    error?.code === 'PGRST202' ||
-    error?.code === '42883' ||
-    /could not find the function/i.test(message)
-  ) {
-    return 'Organization registration RPC is not deployed in Supabase yet. Run the SQL migration in supabase/migrations/001_organization_registration_rpc.sql first.';
-  }
-  return message;
-}
-
-function formatSupabaseAuthError(error) {
-  const message = error?.message || 'Authentication request failed. Please try again.';
-  if (/email not confirmed/i.test(message)) {
-    return 'Please verify your email address before signing in. Check your inbox (and spam folder) for the confirmation link.';
-  }
-  if (/invalid login credentials/i.test(message)) {
-    return 'Invalid email or password. Please check your credentials and try again.';
-  }
-  return message;
-}
-
 export function MedShareProvider({ children }) {
   const [activePage, setActivePage] = useState('home');
   const [searchQuery, setSearchQuery] = useState('');
-  const [listings] = useState(MEDICINE_LISTINGS);
-  const [donations, setDonations] = useState([]);
-  const [donationsLoading, setDonationsLoading] = useState(false);
-  const [donationsError, setDonationsError] = useState(null);
-  const [verificationQueue, setVerificationQueue] = useState(INITIAL_DONATIONS);
-  const [requests, setRequests] = useState([]);
-  const [requestsLoading, setRequestsLoading] = useState(false);
-  const [requestsError, setRequestsError] = useState(null);
-  const [organizations, setOrganizations] = useState([]);
-  const [organizationsLoading, setOrganizationsLoading] = useState(false);
-  const [organizationsError, setOrganizationsError] = useState(null);
-  const [activityLog, setActivityLog] = useState(INITIAL_ACTIVITY);
-  const [selectedVerificationId, setSelectedVerificationId] = useState(INITIAL_DONATIONS[0].id);
+
+  // Public verified inventory (falls back to mock demo listings if migration 003 isn't deployed yet)
+  const [listings, setListings] = useState(MEDICINE_LISTINGS);
+  const [listingsLoading, setListingsLoading] = useState(true);
+  const [listingsError, setListingsError] = useState(null);
+  const [listingsSource, setListingsSource] = useState('demo-fallback');
+
+  // Authenticated user & session
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+
+  // User-scoped profile, donations, assistance requests, and org memberships
   const [profile, setProfile] = useState(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState(null);
-  const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+
+  const [donations, setDonations] = useState([]);
+  const [donationsLoading, setDonationsLoading] = useState(false);
+  const [donationsError, setDonationsError] = useState(null);
+
+  const [requests, setRequests] = useState([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestsError, setRequestsError] = useState(null);
+  const [myRequestHistory, setMyRequestHistory] = useState([]);
+
+  const [organizations, setOrganizations] = useState([]);
+  const [organizationsLoading, setOrganizationsLoading] = useState(false);
+  const [organizationsError, setOrganizationsError] = useState(null);
+
+  // Admin state (backed by DB platform_admins via SECURITY DEFINER RPC)
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminOrganizations, setAdminOrganizations] = useState([]);
+  const [adminOrgsLoading, setAdminOrgsLoading] = useState(false);
+  const [adminOrgsError, setAdminOrgsError] = useState(null);
+
+  // Organization Workspace state (inventory & assistance request matching)
+  const [orgInventory, setOrgInventory] = useState([]);
+  const [orgInventoryLoading, setOrgInventoryLoading] = useState(false);
+  const [orgInventoryError, setOrgInventoryError] = useState(null);
+
+  const [orgMatchedRequests, setOrgMatchedRequests] = useState([]);
+  const [orgRequestsLoading, setOrgRequestsLoading] = useState(false);
+  const [orgRequestsError, setOrgRequestsError] = useState(null);
+
+  // Simulated AI Verification demo queue & activity log
+  const [verificationQueue, setVerificationQueue] = useState(INITIAL_DONATIONS);
+  const [selectedVerificationId, setSelectedVerificationId] = useState(INITIAL_DONATIONS[0].id);
+  const [activityLog, setActivityLog] = useState(INITIAL_ACTIVITY);
+
+  const refreshPublicInventory = useCallback(async () => {
+    setListingsLoading(true);
+    setListingsError(null);
+    try {
+      const rows = await fetchVerifiedPublicInventory();
+      setListings(rows.map(normalizeVerifiedListing));
+      setListingsSource('supabase');
+    } catch (error) {
+      if (isMissingMigrationObjectError(error)) {
+        setListings(MEDICINE_LISTINGS);
+        setListingsSource('demo-fallback');
+      } else {
+        setListings([]);
+        setListingsSource('supabase');
+        setListingsError(
+          formatSupabaseRpcError(error, 'Unable to load verified organization inventory.')
+        );
+      }
+    } finally {
+      setListingsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let isCancelled = false;
+
+    fetchVerifiedPublicInventory()
+      .then((rows) => {
+        if (isCancelled) return;
+        setListings(rows.map(normalizeVerifiedListing));
+        setListingsSource('supabase');
+        setListingsError(null);
+      })
+      .catch((error) => {
+        if (isCancelled) return;
+        if (isMissingMigrationObjectError(error)) {
+          setListings(MEDICINE_LISTINGS);
+          setListingsSource('demo-fallback');
+          setListingsError(null);
+        } else {
+          setListings([]);
+          setListingsSource('supabase');
+          setListingsError(
+            formatSupabaseRpcError(error, 'Unable to load verified organization inventory.')
+          );
+        }
+      })
+      .finally(() => {
+        if (!isCancelled) {
+          setListingsLoading(false);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -155,166 +274,117 @@ export function MedShareProvider({ children }) {
 
   const userId = user?.id ?? null;
 
-  const fetchProfile = useCallback(async (targetUserId) => {
-    if (!targetUserId) {
-      setProfile(null);
-      setProfileError(null);
-      setProfileLoading(false);
-      return null;
-    }
+  const clearPrivateState = useCallback(() => {
+    setProfile(null);
+    setProfileError(null);
+    setProfileLoading(false);
+    setDonations([]);
+    setDonationsError(null);
+    setDonationsLoading(false);
+    setRequests([]);
+    setRequestsError(null);
+    setRequestsLoading(false);
+    setMyRequestHistory([]);
+    setOrganizations([]);
+    setOrganizationsError(null);
+    setOrganizationsLoading(false);
+    setIsAdmin(false);
+    setAdminOrganizations([]);
+    setAdminOrgsError(null);
+    setAdminOrgsLoading(false);
+    setOrgInventory([]);
+    setOrgInventoryError(null);
+    setOrgInventoryLoading(false);
+    setOrgMatchedRequests([]);
+    setOrgRequestsError(null);
+    setOrgRequestsLoading(false);
+  }, []);
 
+  const refreshProfile = useCallback(async () => {
+    if (!userId) return null;
     setProfileLoading(true);
     setProfileError(null);
-
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, display_name')
-        .eq('id', targetUserId)
-        .maybeSingle();
-
-      if (error) {
-        setProfile(null);
-        setProfileError(error.message || 'Unable to load your profile.');
-        return null;
-      }
-
-      setProfile(data ?? null);
-      return data ?? null;
-    } catch {
+      const data = await fetchUserProfile(userId);
+      setProfile(data);
+      return data;
+    } catch (error) {
       setProfile(null);
-      setProfileError('Unable to load your profile. Please try again.');
+      setProfileError(error?.message || 'Unable to load your profile.');
       return null;
     } finally {
       setProfileLoading(false);
     }
-  }, []);
+  }, [userId]);
 
-  const fetchDonations = useCallback(async (targetUserId) => {
-    if (!targetUserId) {
-      setDonations([]);
-      setDonationsError(null);
-      setDonationsLoading(false);
-      return [];
-    }
-
+  const refreshDonations = useCallback(async () => {
+    if (!userId) return [];
     setDonationsLoading(true);
     setDonationsError(null);
-
     try {
-      const { data, error } = await supabase
-        .from('donations')
-        .select('*')
-        .eq('submitted_by', targetUserId)
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        setDonations([]);
-        setDonationsError(error.message || 'Unable to load your donations.');
-        return [];
-      }
-
-      const rows = Array.isArray(data) ? data : [];
+      const rows = await fetchUserDonations(userId);
       setDonations(rows);
       return rows;
-    } catch {
+    } catch (error) {
       setDonations([]);
-      setDonationsError('Unable to load your donations. Please try again.');
+      setDonationsError(error?.message || 'Unable to load your donations.');
       return [];
     } finally {
       setDonationsLoading(false);
     }
-  }, []);
+  }, [userId]);
 
-  const fetchRequests = useCallback(async (targetUserId) => {
-    if (!targetUserId) {
-      setRequests([]);
-      setRequestsError(null);
-      setRequestsLoading(false);
-      return [];
-    }
-
+  const refreshRequests = useCallback(async () => {
+    if (!userId) return [];
     setRequestsLoading(true);
     setRequestsError(null);
-
     try {
-      const { data, error } = await supabase
-        .from('assistance_requests')
-        .select('*')
-        .eq('requested_by', targetUserId)
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        setRequests([]);
-        setRequestsError(error.message || 'Unable to load your assistance requests.');
-        return [];
-      }
-
-      const rows = Array.isArray(data) ? data : [];
+      const [rows, history] = await Promise.all([
+        fetchUserAssistanceRequests(userId),
+        fetchMyRequestHistory().catch(() => []),
+      ]);
       setRequests(rows);
+      setMyRequestHistory(history);
       return rows;
-    } catch {
+    } catch (error) {
       setRequests([]);
-      setRequestsError('Unable to load your assistance requests. Please try again.');
+      setMyRequestHistory([]);
+      setRequestsError(error?.message || 'Unable to load your assistance requests.');
       return [];
     } finally {
       setRequestsLoading(false);
     }
-  }, []);
+  }, [userId]);
 
-  const fetchOrganizations = useCallback(async (targetUserId) => {
-    if (!targetUserId) {
-      setOrganizations([]);
-      setOrganizationsError(null);
-      setOrganizationsLoading(false);
-      return [];
-    }
-
+  const refreshOrganizations = useCallback(async () => {
+    if (!userId) return [];
     setOrganizationsLoading(true);
     setOrganizationsError(null);
-
     try {
-      const { data, error } = await supabase.rpc('get_my_organizations');
-
-      if (error) {
-        setOrganizations([]);
-        setOrganizationsError(
-          formatSupabaseRpcError(error, 'Unable to load your organization registrations.')
-        );
-        return [];
-      }
-
-      const rows = Array.isArray(data) ? data : [];
+      const rows = await fetchMyOrganizations();
       setOrganizations(rows);
       return rows;
-    } catch {
+    } catch (error) {
       setOrganizations([]);
-      setOrganizationsError('Unable to load your organization registrations. Please try again.');
+      setOrganizationsError(
+        formatSupabaseRpcError(
+          error,
+          'Unable to load your organization registrations.',
+          'Run 001_organization_registration_rpc.sql in Supabase.'
+        )
+      );
       return [];
     } finally {
       setOrganizationsLoading(false);
     }
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     let isCancelled = false;
 
-    const loadUserRecords = async () => {
+    const loadUserWorkspace = async () => {
       if (!userId) {
-        if (!isCancelled) {
-          setProfile(null);
-          setProfileError(null);
-          setProfileLoading(false);
-          setDonations([]);
-          setDonationsError(null);
-          setDonationsLoading(false);
-          setRequests([]);
-          setRequestsError(null);
-          setRequestsLoading(false);
-          setOrganizations([]);
-          setOrganizationsError(null);
-          setOrganizationsLoading(false);
-        }
+        if (!isCancelled) clearPrivateState();
         return;
       }
 
@@ -327,146 +397,86 @@ export function MedShareProvider({ children }) {
       setOrganizationsLoading(true);
       setOrganizationsError(null);
 
-      try {
-        const [profileRes, donationsRes, requestsRes, organizationsRes] = await Promise.all([
-          supabase
-            .from('profiles')
-            .select('id, display_name')
-            .eq('id', userId)
-            .maybeSingle(),
-          supabase
-            .from('donations')
-            .select('*')
-            .eq('submitted_by', userId)
-            .order('created_at', { ascending: false }),
-          supabase
-            .from('assistance_requests')
-            .select('*')
-            .eq('requested_by', userId)
-            .order('created_at', { ascending: false }),
-          supabase.rpc('get_my_organizations'),
-        ]);
+      const results = await Promise.allSettled([
+        fetchUserProfile(userId),
+        fetchUserDonations(userId),
+        fetchUserAssistanceRequests(userId),
+        fetchMyRequestHistory(),
+        fetchMyOrganizations(),
+        checkIsPlatformAdmin(),
+      ]);
 
-        if (isCancelled) return;
+      if (isCancelled) return;
 
-        if (profileRes.error) {
-          setProfile(null);
-          setProfileError(profileRes.error.message || 'Unable to load your profile.');
-        } else {
-          setProfile(profileRes.data ?? null);
-        }
+      const [profileRes, donationsRes, requestsRes, historyRes, orgsRes, adminRes] = results;
 
-        if (donationsRes.error) {
-          setDonations([]);
-          setDonationsError(donationsRes.error.message || 'Unable to load your donations.');
-        } else {
-          setDonations(Array.isArray(donationsRes.data) ? donationsRes.data : []);
-        }
-
-        if (requestsRes.error) {
-          setRequests([]);
-          setRequestsError(
-            requestsRes.error.message || 'Unable to load your assistance requests.'
-          );
-        } else {
-          setRequests(Array.isArray(requestsRes.data) ? requestsRes.data : []);
-        }
-
-        if (organizationsRes.error) {
-          setOrganizations([]);
-          setOrganizationsError(
-            formatSupabaseRpcError(
-              organizationsRes.error,
-              'Unable to load your organization registrations.'
-            )
-          );
-        } else {
-          setOrganizations(Array.isArray(organizationsRes.data) ? organizationsRes.data : []);
-        }
-      } catch {
-        if (!isCancelled) {
-          setProfile(null);
-          setProfileError('Unable to load your profile. Please try again.');
-          setDonations([]);
-          setDonationsError('Unable to load your donations. Please try again.');
-          setRequests([]);
-          setRequestsError('Unable to load your assistance requests. Please try again.');
-          setOrganizations([]);
-          setOrganizationsError(
-            'Unable to load your organization registrations. Please try again.'
-          );
-        }
-      } finally {
-        if (!isCancelled) {
-          setProfileLoading(false);
-          setDonationsLoading(false);
-          setRequestsLoading(false);
-          setOrganizationsLoading(false);
-        }
+      if (profileRes.status === 'fulfilled') {
+        setProfile(profileRes.value);
+      } else {
+        setProfile(null);
+        setProfileError(profileRes.reason?.message || 'Unable to load your profile.');
       }
+      setProfileLoading(false);
+
+      if (donationsRes.status === 'fulfilled') {
+        setDonations(donationsRes.value);
+      } else {
+        setDonations([]);
+        setDonationsError(donationsRes.reason?.message || 'Unable to load your donations.');
+      }
+      setDonationsLoading(false);
+
+      if (requestsRes.status === 'fulfilled') {
+        setRequests(requestsRes.value);
+      } else {
+        setRequests([]);
+        setRequestsError(
+          requestsRes.reason?.message || 'Unable to load your assistance requests.'
+        );
+      }
+      setMyRequestHistory(historyRes.status === 'fulfilled' ? historyRes.value : []);
+      setRequestsLoading(false);
+
+      if (orgsRes.status === 'fulfilled') {
+        setOrganizations(orgsRes.value);
+      } else {
+        setOrganizations([]);
+        setOrganizationsError(
+          formatSupabaseRpcError(
+            orgsRes.reason,
+            'Unable to load your organization registrations.',
+            'Run 001_organization_registration_rpc.sql in Supabase.'
+          )
+        );
+      }
+      setOrganizationsLoading(false);
+
+      setIsAdmin(adminRes.status === 'fulfilled' ? Boolean(adminRes.value) : false);
     };
 
-    loadUserRecords();
+    loadUserWorkspace();
 
     return () => {
       isCancelled = true;
     };
-  }, [userId]);
-
-  const refreshProfile = useCallback(async () => {
-    if (!userId) return null;
-    return fetchProfile(userId);
-  }, [userId, fetchProfile]);
-
-  const refreshDonations = useCallback(async () => {
-    if (!userId) return [];
-    return fetchDonations(userId);
-  }, [userId, fetchDonations]);
-
-  const refreshRequests = useCallback(async () => {
-    if (!userId) return [];
-    return fetchRequests(userId);
-  }, [userId, fetchRequests]);
-
-  const refreshOrganizations = useCallback(async () => {
-    if (!userId) return [];
-    return fetchOrganizations(userId);
-  }, [userId, fetchOrganizations]);
+  }, [userId, clearPrivateState]);
 
   const updateProfileDisplayName = useCallback(
     async (nextDisplayName) => {
-      if (!userId) {
-        return { error: 'You must be signed in to update your profile.' };
-      }
-
+      if (!userId) return { error: 'You must be signed in to update your profile.' };
       const trimmedName = nextDisplayName.trim();
-      if (!trimmedName) {
-        return { error: 'Display name cannot be empty.' };
-      }
+      if (!trimmedName) return { error: 'Display name cannot be empty.' };
 
       setProfileError(null);
-
       try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .update({ display_name: trimmedName })
-          .eq('id', userId)
-          .select('id, display_name')
-          .maybeSingle();
-
-        if (error) {
-          return { error: error.message || 'Unable to update display name.' };
-        }
-
-        if (!data) {
+        const updated = await updateUserProfileDisplayName(userId, trimmedName);
+        if (!updated) {
           return {
             error:
               'No profile record exists for this account yet, so changes could not be saved.',
           };
         }
-
-        const refreshed = await fetchProfile(userId);
-
+        const refreshed = await refreshProfile();
         setActivityLog((prev) => [
           {
             id: `act-${Date.now()}`,
@@ -477,13 +487,12 @@ export function MedShareProvider({ children }) {
           },
           ...prev,
         ]);
-
-        return { profile: refreshed ?? data };
-      } catch {
-        return { error: 'Unable to update display name. Please try again.' };
+        return { profile: refreshed ?? updated };
+      } catch (error) {
+        return { error: error?.message || 'Unable to update display name.' };
       }
     },
-    [userId, fetchProfile]
+    [userId, refreshProfile]
   );
 
   const userDisplayName = useMemo(() => {
@@ -507,9 +516,7 @@ export function MedShareProvider({ children }) {
     if (options.sectionId) {
       setTimeout(() => {
         const el = document.getElementById(options.sectionId);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth' });
-        }
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
       }, 60);
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -518,9 +525,7 @@ export function MedShareProvider({ children }) {
 
   const submitDonation = useCallback(
     async (formValues) => {
-      if (!userId) {
-        return { error: 'Please sign in before submitting a donation.' };
-      }
+      if (!userId) return { error: 'Please sign in before submitting a donation.' };
 
       const medicineName = (formValues.medicineName || '').trim();
       const strength = (formValues.strength || '').trim();
@@ -529,36 +534,23 @@ export function MedShareProvider({ children }) {
       const quantity = Number(formValues.quantity);
 
       if (!medicineName || !strength || !dosageForm || !expiryDate) {
-        return {
-          error: 'Medicine name, strength, dosage form, and expiry date are required.',
-        };
+        return { error: 'Medicine name, strength, dosage form, and expiry date are required.' };
       }
-
       if (!Number.isInteger(quantity) || quantity < 1) {
         return { error: 'Quantity must be a whole number of at least 1.' };
       }
 
-      const payload = {
-        submitted_by: userId,
-        medicine_name: medicineName,
-        strength,
-        dosage_form: dosageForm,
-        quantity,
-        expiry_date: expiryDate,
-      };
-
       try {
-        const { data, error } = await supabase
-          .from('donations')
-          .insert(payload)
-          .select('*')
-          .single();
+        const data = await insertUserDonation({
+          submitted_by: userId,
+          medicine_name: medicineName,
+          strength,
+          dosage_form: dosageForm,
+          quantity,
+          expiry_date: expiryDate,
+        });
 
-        if (error) {
-          return { error: error.message || 'Failed to submit donation to Supabase.' };
-        }
-
-        await fetchDonations(userId);
+        await refreshDonations();
 
         const checks = buildSimulatedChecks({
           medicineName: `${medicineName} ${strength}`,
@@ -600,11 +592,11 @@ export function MedShareProvider({ children }) {
         ]);
 
         return { donation: data, previewId };
-      } catch {
-        return { error: 'Unable to submit donation right now. Please try again.' };
+      } catch (error) {
+        return { error: error?.message || 'Failed to submit donation to Supabase.' };
       }
     },
-    [userId, fetchDonations]
+    [userId, refreshDonations]
   );
 
   const rerunSimulatedCheck = useCallback((donationId) => {
@@ -644,41 +636,26 @@ export function MedShareProvider({ children }) {
 
   const submitAssistanceRequest = useCallback(
     async ({ listing, quantityRequested }) => {
-      if (!userId) {
-        return { error: 'Please sign in before submitting an assistance request.' };
-      }
+      if (!userId) return { error: 'Please sign in before submitting an assistance request.' };
 
       const medicineName = (listing?.name || '').trim();
       const strength = listing?.strength ? String(listing.strength).trim() : null;
       const quantity = Number(quantityRequested);
 
-      if (!medicineName) {
-        return { error: 'Medicine name is required.' };
-      }
-
+      if (!medicineName) return { error: 'Medicine name is required.' };
       if (!Number.isInteger(quantity) || quantity <= 0) {
         return { error: 'Quantity must be a positive whole number.' };
       }
 
-      const payload = {
-        requested_by: userId,
-        medicine_name: medicineName,
-        strength: strength || null,
-        quantity,
-      };
-
       try {
-        const { data, error } = await supabase
-          .from('assistance_requests')
-          .insert(payload)
-          .select('*')
-          .single();
+        const data = await insertUserAssistanceRequest({
+          requested_by: userId,
+          medicine_name: medicineName,
+          strength: strength || null,
+          quantity,
+        });
 
-        if (error) {
-          return { error: error.message || 'Failed to submit assistance request.' };
-        }
-
-        await fetchRequests(userId);
+        await refreshRequests();
 
         setActivityLog((prev) => [
           {
@@ -692,18 +669,16 @@ export function MedShareProvider({ children }) {
         ]);
 
         return { request: data };
-      } catch {
-        return { error: 'Unable to submit assistance request right now. Please try again.' };
+      } catch (error) {
+        return { error: error?.message || 'Failed to submit assistance request.' };
       }
     },
-    [userId, fetchRequests]
+    [userId, refreshRequests]
   );
 
   const registerOrganization = useCallback(
     async ({ name, organizationType }) => {
-      if (!userId) {
-        return { error: 'Please sign in before registering an organization.' };
-      }
+      if (!userId) return { error: 'Please sign in before registering an organization.' };
 
       const trimmedName = (name || '').trim();
       const normalizedType = (organizationType || '').trim().toLowerCase();
@@ -711,24 +686,16 @@ export function MedShareProvider({ children }) {
       if (trimmedName.length < 2 || trimmedName.length > 150) {
         return { error: 'Organization name must be between 2 and 150 characters.' };
       }
-
       if (!['hospital', 'pharmacy', 'ngo'].includes(normalizedType)) {
         return { error: 'Please select a valid organization type (hospital, pharmacy, or NGO).' };
       }
 
       try {
-        const { data, error } = await supabase.rpc('register_organization', {
-          p_name: trimmedName,
-          p_organization_type: normalizedType,
+        const data = await registerOrganizationRpc({
+          name: trimmedName,
+          organizationType: normalizedType,
         });
-
-        if (error) {
-          return {
-            error: formatSupabaseRpcError(error, 'Failed to register organization.'),
-          };
-        }
-
-        await fetchOrganizations(userId);
+        await refreshOrganizations();
 
         setActivityLog((prev) => [
           {
@@ -742,17 +709,194 @@ export function MedShareProvider({ children }) {
         ]);
 
         return { organization: data };
-      } catch {
-        return { error: 'Unable to register organization right now. Please try again.' };
+      } catch (error) {
+        return {
+          error: formatSupabaseRpcError(
+            error,
+            'Failed to register organization.',
+            'Run 001_organization_registration_rpc.sql in Supabase.'
+          ),
+        };
       }
     },
-    [userId, fetchOrganizations]
+    [userId, refreshOrganizations]
   );
 
+  // Admin actions
+  const loadAdminOrganizations = useCallback(
+    async (statusFilter = null) => {
+      if (!userId || !isAdmin) return [];
+      setAdminOrgsLoading(true);
+      setAdminOrgsError(null);
+      try {
+        const rows = await fetchAdminOrganizations(statusFilter);
+        setAdminOrganizations(rows);
+        return rows;
+      } catch (error) {
+        setAdminOrganizations([]);
+        setAdminOrgsError(
+          formatSupabaseRpcError(
+            error,
+            'Unable to load organizations for admin review.',
+            'Run 002_admin_and_org_verification.sql in Supabase.'
+          )
+        );
+        return [];
+      } finally {
+        setAdminOrgsLoading(false);
+      }
+    },
+    [userId, isAdmin]
+  );
+
+  const reviewOrganization = useCallback(
+    async ({ organizationId, decision, statusFilter = null }) => {
+      if (!userId || !isAdmin) {
+        return { error: 'Platform administrator privileges are required.' };
+      }
+      try {
+        const updated = await adminReviewOrganizationRpc({ organizationId, decision });
+        await Promise.all([
+          loadAdminOrganizations(statusFilter),
+          refreshOrganizations(),
+          refreshPublicInventory(),
+        ]);
+        return { organization: updated };
+      } catch (error) {
+        return { error: formatSupabaseRpcError(error, 'Failed to update organization status.') };
+      }
+    },
+    [userId, isAdmin, loadAdminOrganizations, refreshOrganizations, refreshPublicInventory]
+  );
+
+  const updateMembershipStatus = useCallback(
+    async ({ organizationId, memberUserId, membershipStatus, statusFilter = null }) => {
+      if (!userId || !isAdmin) {
+        return { error: 'Platform administrator privileges are required.' };
+      }
+      try {
+        const updated = await adminUpdateMembershipRpc({
+          organizationId,
+          userId: memberUserId,
+          membershipStatus,
+        });
+        await Promise.all([loadAdminOrganizations(statusFilter), refreshOrganizations()]);
+        return { membership: updated };
+      } catch (error) {
+        return { error: formatSupabaseRpcError(error, 'Failed to update membership status.') };
+      }
+    },
+    [userId, isAdmin, loadAdminOrganizations, refreshOrganizations]
+  );
+
+  // Organization Workspace: inventory & assistance matching actions
+  const loadOrgInventory = useCallback(
+    async (organizationId) => {
+      if (!userId || !organizationId) {
+        setOrgInventory([]);
+        return [];
+      }
+      setOrgInventoryLoading(true);
+      setOrgInventoryError(null);
+      try {
+        const rows = await fetchOrgInventory(organizationId);
+        setOrgInventory(rows);
+        return rows;
+      } catch (error) {
+        setOrgInventory([]);
+        setOrgInventoryError(
+          formatSupabaseRpcError(
+            error,
+            'Unable to load organization inventory.',
+            'Ensure 003_organization_inventory.sql is deployed and membership is active.'
+          )
+        );
+        return [];
+      } finally {
+        setOrgInventoryLoading(false);
+      }
+    },
+    [userId]
+  );
+
+  const addOrgInventory = useCallback(
+    async (params) => {
+      if (!userId) return { error: 'Authentication required.' };
+      try {
+        const created = await addOrgInventoryRpc(params);
+        await Promise.all([loadOrgInventory(params.organizationId), refreshPublicInventory()]);
+        return { item: created };
+      } catch (error) {
+        return { error: formatSupabaseRpcError(error, 'Failed to add inventory item.') };
+      }
+    },
+    [userId, loadOrgInventory, refreshPublicInventory]
+  );
+
+  const updateOrgInventory = useCallback(
+    async ({ organizationId, ...params }) => {
+      if (!userId) return { error: 'Authentication required.' };
+      try {
+        const updated = await updateOrgInventoryRpc(params);
+        await Promise.all([loadOrgInventory(organizationId), refreshPublicInventory()]);
+        return { item: updated };
+      } catch (error) {
+        return { error: formatSupabaseRpcError(error, 'Failed to update inventory item.') };
+      }
+    },
+    [userId, loadOrgInventory, refreshPublicInventory]
+  );
+
+  const loadOrgMatchedRequests = useCallback(
+    async (organizationId) => {
+      if (!userId || !organizationId) {
+        setOrgMatchedRequests([]);
+        return [];
+      }
+      setOrgRequestsLoading(true);
+      setOrgRequestsError(null);
+      try {
+        const rows = await fetchOrgMatchedRequests(organizationId);
+        setOrgMatchedRequests(rows);
+        return rows;
+      } catch (error) {
+        setOrgMatchedRequests([]);
+        setOrgRequestsError(
+          formatSupabaseRpcError(
+            error,
+            'Unable to load matched assistance requests.',
+            'Ensure 004_assistance_matching_and_history.sql is deployed.'
+          )
+        );
+        return [];
+      } finally {
+        setOrgRequestsLoading(false);
+      }
+    },
+    [userId]
+  );
+
+  const reviewOrgAssistanceRequest = useCallback(
+    async (params) => {
+      if (!userId) return { error: 'Authentication required.' };
+      try {
+        const result = await reviewAssistanceRequestRpc(params);
+        await Promise.all([
+          loadOrgMatchedRequests(params.organizationId),
+          refreshRequests(),
+        ]);
+        return { review: result };
+      } catch (error) {
+        return { error: formatSupabaseRpcError(error, 'Failed to record request review.') };
+      }
+    },
+    [userId, loadOrgMatchedRequests, refreshRequests]
+  );
+
+  // Auth actions
   const signUpWithEmail = useCallback(async ({ email, password, displayName }) => {
     const trimmedName = displayName.trim();
     const trimmedEmail = email.trim();
-
     if (!trimmedName || !trimmedEmail || !password) {
       return { error: 'Display name, email, and password are required.' };
     }
@@ -760,16 +904,10 @@ export function MedShareProvider({ children }) {
     const { data, error } = await supabase.auth.signUp({
       email: trimmedEmail,
       password,
-      options: {
-        data: {
-          display_name: trimmedName,
-        },
-      },
+      options: { data: { display_name: trimmedName } },
     });
 
-    if (error) {
-      return { error: formatSupabaseAuthError(error) };
-    }
+    if (error) return { error: formatSupabaseAuthError(error) };
 
     const alreadyRegistered =
       Array.isArray(data?.user?.identities) && data.user.identities.length === 0;
@@ -781,7 +919,6 @@ export function MedShareProvider({ children }) {
     }
 
     const needsEmailConfirmation = Boolean(data?.user && !data?.session);
-
     setActivityLog((prev) => [
       {
         id: `act-${Date.now()}`,
@@ -795,10 +932,7 @@ export function MedShareProvider({ children }) {
       ...prev,
     ]);
 
-    return {
-      user: data?.user ?? null,
-      needsEmailConfirmation,
-    };
+    return { user: data?.user ?? null, needsEmailConfirmation };
   }, []);
 
   const signInWithEmail = useCallback(async ({ email, password }) => {
@@ -812,9 +946,7 @@ export function MedShareProvider({ children }) {
       password,
     });
 
-    if (error) {
-      return { error: formatSupabaseAuthError(error) };
-    }
+    if (error) return { error: formatSupabaseAuthError(error) };
 
     const signedInName =
       data?.user?.user_metadata?.display_name || trimmedEmail.split('@')[0] || 'Member';
@@ -834,19 +966,10 @@ export function MedShareProvider({ children }) {
 
   const signOut = useCallback(async () => {
     const { error } = await supabase.auth.signOut();
-    if (error) {
-      return { error: formatSupabaseAuthError(error) };
-    }
-    setProfile(null);
-    setProfileError(null);
-    setDonations([]);
-    setDonationsError(null);
-    setRequests([]);
-    setRequestsError(null);
-    setOrganizations([]);
-    setOrganizationsError(null);
+    if (error) return { error: formatSupabaseAuthError(error) };
+    clearPrivateState();
     return {};
-  }, []);
+  }, [clearPrivateState]);
 
   const value = useMemo(
     () => ({
@@ -855,6 +978,10 @@ export function MedShareProvider({ children }) {
       setSearchQuery,
       navigateTo,
       listings,
+      listingsLoading,
+      listingsError,
+      listingsSource,
+      refreshPublicInventory,
       donations,
       donationsLoading,
       donationsError,
@@ -864,12 +991,31 @@ export function MedShareProvider({ children }) {
       requests,
       requestsLoading,
       requestsError,
+      myRequestHistory,
       refreshRequests,
       organizations,
       organizationsLoading,
       organizationsError,
       refreshOrganizations,
       registerOrganization,
+      isAdmin,
+      adminOrganizations,
+      adminOrgsLoading,
+      adminOrgsError,
+      loadAdminOrganizations,
+      reviewOrganization,
+      updateMembershipStatus,
+      orgInventory,
+      orgInventoryLoading,
+      orgInventoryError,
+      loadOrgInventory,
+      addOrgInventory,
+      updateOrgInventory,
+      orgMatchedRequests,
+      orgRequestsLoading,
+      orgRequestsError,
+      loadOrgMatchedRequests,
+      reviewOrgAssistanceRequest,
       activityLog,
       selectedVerificationId,
       setSelectedVerificationId,
@@ -894,6 +1040,10 @@ export function MedShareProvider({ children }) {
       searchQuery,
       navigateTo,
       listings,
+      listingsLoading,
+      listingsError,
+      listingsSource,
+      refreshPublicInventory,
       donations,
       donationsLoading,
       donationsError,
@@ -903,12 +1053,31 @@ export function MedShareProvider({ children }) {
       requests,
       requestsLoading,
       requestsError,
+      myRequestHistory,
       refreshRequests,
       organizations,
       organizationsLoading,
       organizationsError,
       refreshOrganizations,
       registerOrganization,
+      isAdmin,
+      adminOrganizations,
+      adminOrgsLoading,
+      adminOrgsError,
+      loadAdminOrganizations,
+      reviewOrganization,
+      updateMembershipStatus,
+      orgInventory,
+      orgInventoryLoading,
+      orgInventoryError,
+      loadOrgInventory,
+      addOrgInventory,
+      updateOrgInventory,
+      orgMatchedRequests,
+      orgRequestsLoading,
+      orgRequestsError,
+      loadOrgMatchedRequests,
+      reviewOrgAssistanceRequest,
       activityLog,
       selectedVerificationId,
       rerunSimulatedCheck,

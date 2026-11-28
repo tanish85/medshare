@@ -3,7 +3,7 @@ import { BrandMark } from '../common/BrandMark';
 import { CloseIcon, MenuIcon, SparklesIcon, UserIcon } from '../common/Icons';
 import { useMedShare } from '../../hooks/useMedShare';
 
-const NAV_ITEMS = [
+const BASE_NAV_ITEMS = [
   { id: 'home', label: 'Home' },
   { id: 'find', label: 'Find Medicines' },
   { id: 'donate', label: 'Donate Medicines' },
@@ -22,9 +22,19 @@ export function Navbar() {
     user,
     userDisplayName,
     authLoading,
+    organizations,
+    isAdmin,
     setIsLoginModalOpen,
   } = useMedShare();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const navItems = [
+    ...BASE_NAV_ITEMS,
+    ...(user && organizations.length > 0
+      ? [{ id: 'org-workspace', label: 'Org Workspace' }]
+      : []),
+    ...(user && isAdmin ? [{ id: 'admin', label: 'Admin' }] : []),
+  ];
 
   const handleNavClick = (itemId) => {
     setMobileMenuOpen(false);
@@ -59,7 +69,7 @@ export function Navbar() {
 
         {/* Desktop Links */}
         <nav aria-label="Primary navigation" className="hidden items-center gap-1 lg:flex">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const isActive = item.id !== 'about' && activePage === item.id;
             return (
               <button
@@ -123,7 +133,7 @@ export function Navbar() {
       {mobileMenuOpen && (
         <div className="border-t border-slate-200 bg-white px-4 py-4 shadow-lg lg:hidden">
           <nav className="flex flex-col gap-1">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const isActive = item.id !== 'about' && activePage === item.id;
               return (
                 <button

@@ -81,6 +81,15 @@ export function Footer() {
               <li>
                 <button
                   type="button"
+                  onClick={() => navigateTo('org-workspace')}
+                  className="cursor-pointer transition-colors hover:text-emerald-700"
+                >
+                  Organization Workspace
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={() => navigateTo('dashboard')}
                   className="cursor-pointer transition-colors hover:text-emerald-700"
                 >
