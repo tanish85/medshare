@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MedShareContext } from './medShareStore';
+import { supabase } from '../lib/supabaseClient';
 import {
-  DEMO_ACCOUNTS,
   INITIAL_ACTIVITY,
   INITIAL_DONATIONS,
   INITIAL_REQUESTS,
@@ -78,16 +78,282 @@ function deriveVerificationStatus(checks) {
   return 'Pre-Screened — Awaiting Pharmacist';
 }
 
+function formatSupabaseAuthError(error) {
+  const message = error?.message || 'Authentication request failed. Please try again.';
+  if (/email not confirmed/i.test(message)) {
+    return 'Please verify your email address before signing in. Check your inbox (and spam folder) for the confirmation link.';
+  }
+  if (/invalid login credentials/i.test(message)) {
+    return 'Invalid email or password. Please check your credentials and try again.';
+  }
+  return message;
+}
+
 export function MedShareProvider({ children }) {
   const [activePage, setActivePage] = useState('home');
   const [searchQuery, setSearchQuery] = useState('');
   const [listings] = useState(MEDICINE_LISTINGS);
-  const [donations, setDonations] = useState(INITIAL_DONATIONS);
+  const [donations, setDonations] = useState([]);
+  const [donationsLoading, setDonationsLoading] = useState(false);
+  const [donationsError, setDonationsError] = useState(null);
+  const [verificationQueue, setVerificationQueue] = useState(INITIAL_DONATIONS);
   const [requests, setRequests] = useState(INITIAL_REQUESTS);
   const [activityLog, setActivityLog] = useState(INITIAL_ACTIVITY);
   const [selectedVerificationId, setSelectedVerificationId] = useState(INITIAL_DONATIONS[0].id);
-  const [demoUser, setDemoUser] = useState(null);
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [profile, setProfile] = useState(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState(null);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!isMounted) return;
+        setUser(data?.session?.user ?? null);
+        setAuthLoading(false);
+      })
+      .catch(() => {
+        if (!isMounted) return;
+        setUser(null);
+        setAuthLoading(false);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!isMounted) return;
+      setUser(session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const userId = user?.id ?? null;
+
+  const fetchProfile = useCallback(async (targetUserId) => {
+    if (!targetUserId) {
+      setProfile(null);
+      setProfileError(null);
+      setProfileLoading(false);
+      return null;
+    }
+
+    setProfileLoading(true);
+    setProfileError(null);
+
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, display_name')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (error) {
+        setProfile(null);
+        setProfileError(error.message || 'Unable to load your profile.');
+        return null;
+      }
+
+      setProfile(data ?? null);
+      return data ?? null;
+    } catch {
+      setProfile(null);
+      setProfileError('Unable to load your profile. Please try again.');
+      return null;
+    } finally {
+      setProfileLoading(false);
+    }
+  }, []);
+
+  const fetchDonations = useCallback(async (targetUserId) => {
+    if (!targetUserId) {
+      setDonations([]);
+      setDonationsError(null);
+      setDonationsLoading(false);
+      return [];
+    }
+
+    setDonationsLoading(true);
+    setDonationsError(null);
+
+    try {
+      const { data, error } = await supabase
+        .from('donations')
+        .select('*')
+        .eq('submitted_by', targetUserId)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        setDonations([]);
+        setDonationsError(error.message || 'Unable to load your donations.');
+        return [];
+      }
+
+      const rows = Array.isArray(data) ? data : [];
+      setDonations(rows);
+      return rows;
+    } catch {
+      setDonations([]);
+      setDonationsError('Unable to load your donations. Please try again.');
+      return [];
+    } finally {
+      setDonationsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let isCancelled = false;
+
+    const loadUserRecords = async () => {
+      if (!userId) {
+        if (!isCancelled) {
+          setProfile(null);
+          setProfileError(null);
+          setProfileLoading(false);
+          setDonations([]);
+          setDonationsError(null);
+          setDonationsLoading(false);
+        }
+        return;
+      }
+
+      setProfileLoading(true);
+      setProfileError(null);
+      setDonationsLoading(true);
+      setDonationsError(null);
+
+      try {
+        const [profileRes, donationsRes] = await Promise.all([
+          supabase
+            .from('profiles')
+            .select('id, display_name')
+            .eq('id', userId)
+            .maybeSingle(),
+          supabase
+            .from('donations')
+            .select('*')
+            .eq('submitted_by', userId)
+            .order('created_at', { ascending: false }),
+        ]);
+
+        if (isCancelled) return;
+
+        if (profileRes.error) {
+          setProfile(null);
+          setProfileError(profileRes.error.message || 'Unable to load your profile.');
+        } else {
+          setProfile(profileRes.data ?? null);
+        }
+
+        if (donationsRes.error) {
+          setDonations([]);
+          setDonationsError(donationsRes.error.message || 'Unable to load your donations.');
+        } else {
+          setDonations(Array.isArray(donationsRes.data) ? donationsRes.data : []);
+        }
+      } catch {
+        if (!isCancelled) {
+          setProfile(null);
+          setProfileError('Unable to load your profile. Please try again.');
+          setDonations([]);
+          setDonationsError('Unable to load your donations. Please try again.');
+        }
+      } finally {
+        if (!isCancelled) {
+          setProfileLoading(false);
+          setDonationsLoading(false);
+        }
+      }
+    };
+
+    loadUserRecords();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [userId]);
+
+  const refreshProfile = useCallback(async () => {
+    if (!userId) return null;
+    return fetchProfile(userId);
+  }, [userId, fetchProfile]);
+
+  const refreshDonations = useCallback(async () => {
+    if (!userId) return [];
+    return fetchDonations(userId);
+  }, [userId, fetchDonations]);
+
+  const updateProfileDisplayName = useCallback(
+    async (nextDisplayName) => {
+      if (!userId) {
+        return { error: 'You must be signed in to update your profile.' };
+      }
+
+      const trimmedName = nextDisplayName.trim();
+      if (!trimmedName) {
+        return { error: 'Display name cannot be empty.' };
+      }
+
+      setProfileError(null);
+
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .update({ display_name: trimmedName })
+          .eq('id', userId)
+          .select('id, display_name')
+          .maybeSingle();
+
+        if (error) {
+          return { error: error.message || 'Unable to update display name.' };
+        }
+
+        if (!data) {
+          return {
+            error:
+              'No profile record exists for this account yet, so changes could not be saved.',
+          };
+        }
+
+        const refreshed = await fetchProfile(userId);
+
+        setActivityLog((prev) => [
+          {
+            id: `act-${Date.now()}`,
+            timestamp: 'Just now',
+            title: `Profile display name updated to ${refreshed?.display_name || trimmedName}`,
+            category: 'Profile',
+            detail: 'Saved to public.profiles via Supabase RLS.',
+          },
+          ...prev,
+        ]);
+
+        return { profile: refreshed ?? data };
+      } catch {
+        return { error: 'Unable to update display name. Please try again.' };
+      }
+    },
+    [userId, fetchProfile]
+  );
+
+  const userDisplayName = useMemo(() => {
+    if (!user) return '';
+    return (
+      profile?.display_name?.trim() ||
+      user.user_metadata?.display_name ||
+      user.email?.split('@')[0] ||
+      'Member'
+    );
+  }, [user, profile]);
 
   const navigateTo = useCallback((page, options = {}) => {
     setActivePage(page);
@@ -109,48 +375,99 @@ export function MedShareProvider({ children }) {
     }
   }, []);
 
-  const addDonation = useCallback((formValues) => {
-    const checks = buildSimulatedChecks({
-      medicineName: formValues.medicineName,
-      batchNumber: formValues.batchNumber,
-      expiryDate: formValues.expiryDate,
-      hasImage: Boolean(formValues.imagePreviewUrl || formValues.imageFileName),
-    });
+  const submitDonation = useCallback(
+    async (formValues) => {
+      if (!userId) {
+        return { error: 'Please sign in before submitting a donation.' };
+      }
 
-    const newDonation = {
-      id: `don-${Date.now()}`,
-      medicineName: formValues.medicineName.trim(),
-      manufacturer: formValues.manufacturer.trim(),
-      batchNumber: formValues.batchNumber.trim(),
-      expiryDate: formValues.expiryDate,
-      quantity: Number(formValues.quantity),
-      unitLabel: formValues.unitLabel || 'sealed packs',
-      targetPartner: formValues.targetPartner,
-      submittedAt: new Date().toISOString().slice(0, 10),
-      imagePreviewUrl: formValues.imagePreviewUrl || '',
-      imageFileName: formValues.imageFileName || 'demo_packaging_upload.jpg',
-      verificationStatus: deriveVerificationStatus(checks),
-      simulatedChecks: checks,
-    };
+      const medicineName = (formValues.medicineName || '').trim();
+      const strength = (formValues.strength || '').trim();
+      const dosageForm = (formValues.dosageForm || '').trim();
+      const expiryDate = formValues.expiryDate || '';
+      const quantity = Number(formValues.quantity);
 
-    setDonations((prev) => [newDonation, ...prev]);
-    setSelectedVerificationId(newDonation.id);
-    setActivityLog((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        timestamp: 'Just now',
-        title: `Donation submitted: ${newDonation.medicineName}`,
-        category: 'Medicine Donation',
-        detail: `Status: ${newDonation.verificationStatus}. Routed to ${newDonation.targetPartner}.`,
-      },
-      ...prev,
-    ]);
+      if (!medicineName || !strength || !dosageForm || !expiryDate) {
+        return {
+          error: 'Medicine name, strength, dosage form, and expiry date are required.',
+        };
+      }
 
-    return newDonation;
-  }, []);
+      if (!Number.isInteger(quantity) || quantity < 1) {
+        return { error: 'Quantity must be a whole number of at least 1.' };
+      }
+
+      const payload = {
+        submitted_by: userId,
+        medicine_name: medicineName,
+        strength,
+        dosage_form: dosageForm,
+        quantity,
+        expiry_date: expiryDate,
+      };
+
+      try {
+        const { data, error } = await supabase
+          .from('donations')
+          .insert(payload)
+          .select('*')
+          .single();
+
+        if (error) {
+          return { error: error.message || 'Failed to submit donation to Supabase.' };
+        }
+
+        await fetchDonations(userId);
+
+        const checks = buildSimulatedChecks({
+          medicineName: `${medicineName} ${strength}`,
+          batchNumber: formValues.batchNumber || 'N/A',
+          expiryDate,
+          hasImage: Boolean(formValues.imagePreviewUrl || formValues.imageFileName),
+        });
+
+        const previewId = `sim-${data.id}`;
+        setVerificationQueue((prev) => [
+          {
+            id: previewId,
+            medicineName: `${medicineName} ${strength}`,
+            manufacturer: formValues.manufacturer?.trim() || 'Recorded via Intake Form',
+            batchNumber: formValues.batchNumber?.trim() || 'Pending Label Scan',
+            expiryDate,
+            quantity,
+            unitLabel: dosageForm,
+            targetPartner: formValues.targetPartner || 'Verified Partner Facility',
+            submittedAt: (data.created_at || new Date().toISOString()).slice(0, 10),
+            imagePreviewUrl: formValues.imagePreviewUrl || '',
+            imageFileName: formValues.imageFileName || 'packaging_upload_demo.jpg',
+            verificationStatus: deriveVerificationStatus(checks),
+            simulatedChecks: checks,
+          },
+          ...prev,
+        ]);
+        setSelectedVerificationId(previewId);
+
+        setActivityLog((prev) => [
+          {
+            id: `act-${Date.now()}`,
+            timestamp: 'Just now',
+            title: `Donation submitted: ${medicineName} (${strength})`,
+            category: 'Medicine Donation',
+            detail: `Saved to public.donations with status "${data.status ?? 'pending'}".`,
+          },
+          ...prev,
+        ]);
+
+        return { donation: data, previewId };
+      } catch {
+        return { error: 'Unable to submit donation right now. Please try again.' };
+      }
+    },
+    [userId, fetchDonations]
+  );
 
   const rerunSimulatedCheck = useCallback((donationId) => {
-    setDonations((prev) =>
+    setVerificationQueue((prev) =>
       prev.map((item) => {
         if (item.id !== donationId) return item;
         const refreshedChecks = buildSimulatedChecks({
@@ -214,26 +531,99 @@ export function MedShareProvider({ children }) {
     return newRequest;
   }, []);
 
-  const loginDemoUser = useCallback((accountOrEmail) => {
-    if (typeof accountOrEmail === 'string') {
-      const matched = DEMO_ACCOUNTS.find((acc) => acc.id === accountOrEmail);
-      setDemoUser(
-        matched || {
-          id: `user-${Date.now()}`,
-          name: accountOrEmail.split('@')[0] || 'Demo Member',
-          email: accountOrEmail,
-          role: 'Community Member (Demo)',
-          organization: 'Individual Account',
-        }
-      );
-    } else if (accountOrEmail) {
-      setDemoUser(accountOrEmail);
+  const signUpWithEmail = useCallback(async ({ email, password, displayName }) => {
+    const trimmedName = displayName.trim();
+    const trimmedEmail = email.trim();
+
+    if (!trimmedName || !trimmedEmail || !password) {
+      return { error: 'Display name, email, and password are required.' };
     }
-    setIsLoginModalOpen(false);
+
+    const { data, error } = await supabase.auth.signUp({
+      email: trimmedEmail,
+      password,
+      options: {
+        data: {
+          display_name: trimmedName,
+        },
+      },
+    });
+
+    if (error) {
+      return { error: formatSupabaseAuthError(error) };
+    }
+
+    const alreadyRegistered =
+      Array.isArray(data?.user?.identities) && data.user.identities.length === 0;
+    if (alreadyRegistered) {
+      return {
+        error:
+          'An account with this email may already exist or require email confirmation. Please check your inbox or sign in.',
+      };
+    }
+
+    const needsEmailConfirmation = Boolean(data?.user && !data?.session);
+
+    setActivityLog((prev) => [
+      {
+        id: `act-${Date.now()}`,
+        timestamp: 'Just now',
+        title: `Account registered for ${trimmedName}`,
+        category: 'Authentication',
+        detail: needsEmailConfirmation
+          ? 'Email confirmation link sent; verification required before sign-in.'
+          : 'Authenticated session started.',
+      },
+      ...prev,
+    ]);
+
+    return {
+      user: data?.user ?? null,
+      needsEmailConfirmation,
+    };
   }, []);
 
-  const logoutDemoUser = useCallback(() => {
-    setDemoUser(null);
+  const signInWithEmail = useCallback(async ({ email, password }) => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      return { error: 'Email and password are required.' };
+    }
+
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: trimmedEmail,
+      password,
+    });
+
+    if (error) {
+      return { error: formatSupabaseAuthError(error) };
+    }
+
+    const signedInName =
+      data?.user?.user_metadata?.display_name || trimmedEmail.split('@')[0] || 'Member';
+    setActivityLog((prev) => [
+      {
+        id: `act-${Date.now()}`,
+        timestamp: 'Just now',
+        title: `Signed in as ${signedInName}`,
+        category: 'Authentication',
+        detail: 'Authenticated session verified via Supabase Auth.',
+      },
+      ...prev,
+    ]);
+
+    return { user: data?.user ?? null };
+  }, []);
+
+  const signOut = useCallback(async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      return { error: formatSupabaseAuthError(error) };
+    }
+    setProfile(null);
+    setProfileError(null);
+    setDonations([]);
+    setDonationsError(null);
+    return {};
   }, []);
 
   const value = useMemo(
@@ -244,16 +634,28 @@ export function MedShareProvider({ children }) {
       navigateTo,
       listings,
       donations,
+      donationsLoading,
+      donationsError,
+      refreshDonations,
+      submitDonation,
+      verificationQueue,
       requests,
       activityLog,
       selectedVerificationId,
       setSelectedVerificationId,
-      addDonation,
       rerunSimulatedCheck,
       submitAssistanceRequest,
-      demoUser,
-      loginDemoUser,
-      logoutDemoUser,
+      user,
+      userDisplayName,
+      authLoading,
+      profile,
+      profileLoading,
+      profileError,
+      refreshProfile,
+      updateProfileDisplayName,
+      signUpWithEmail,
+      signInWithEmail,
+      signOut,
       isLoginModalOpen,
       setIsLoginModalOpen,
     }),
@@ -263,15 +665,27 @@ export function MedShareProvider({ children }) {
       navigateTo,
       listings,
       donations,
+      donationsLoading,
+      donationsError,
+      refreshDonations,
+      submitDonation,
+      verificationQueue,
       requests,
       activityLog,
       selectedVerificationId,
-      addDonation,
       rerunSimulatedCheck,
       submitAssistanceRequest,
-      demoUser,
-      loginDemoUser,
-      logoutDemoUser,
+      user,
+      userDisplayName,
+      authLoading,
+      profile,
+      profileLoading,
+      profileError,
+      refreshProfile,
+      updateProfileDisplayName,
+      signUpWithEmail,
+      signInWithEmail,
+      signOut,
       isLoginModalOpen,
     ]
   );

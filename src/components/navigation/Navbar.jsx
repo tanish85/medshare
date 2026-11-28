@@ -12,10 +12,17 @@ const NAV_ITEMS = [
 ];
 
 /**
- * Responsive SaaS healthcare navigation bar with direct page switching and demo login access.
+ * Responsive SaaS healthcare navigation bar with direct page switching and Supabase auth access.
  */
 export function Navbar() {
-  const { activePage, navigateTo, demoUser, setIsLoginModalOpen } = useMedShare();
+  const {
+    activePage,
+    navigateTo,
+    user,
+    userDisplayName,
+    authLoading,
+    setIsLoginModalOpen,
+  } = useMedShare();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleNavClick = (itemId) => {
@@ -26,6 +33,8 @@ export function Navbar() {
     }
     navigateTo(itemId);
   };
+
+  const firstName = userDisplayName ? userDisplayName.split(' ')[0] : '';
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
@@ -50,8 +59,7 @@ export function Navbar() {
         {/* Desktop Links */}
         <nav aria-label="Primary navigation" className="hidden items-center gap-1 lg:flex">
           {NAV_ITEMS.map((item) => {
-            const isActive =
-              item.id !== 'about' && activePage === item.id;
+            const isActive = item.id !== 'about' && activePage === item.id;
             return (
               <button
                 key={item.id}
@@ -72,7 +80,7 @@ export function Navbar() {
           })}
         </nav>
 
-        {/* Desktop Actions: Dashboard + Login */}
+        {/* Desktop Actions: Dashboard + Login/Account */}
         <div className="hidden items-center gap-2.5 lg:flex">
           <button
             type="button"
@@ -84,15 +92,17 @@ export function Navbar() {
             }`}
           >
             <UserIcon className="h-4 w-4 text-clinical-600" />
-            {demoUser ? demoUser.name.split(' ')[0] + "'s Dashboard" : 'Dashboard'}
+            {user ? `${firstName}'s Dashboard` : 'Dashboard'}
           </button>
 
           <button
             type="button"
+            disabled={authLoading}
             onClick={() => setIsLoginModalOpen(true)}
-            className="inline-flex cursor-pointer items-center rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-all hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-all hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:cursor-wait disabled:opacity-75"
           >
-            {demoUser ? 'Account' : 'Login'}
+            {user && <span className="h-2 w-2 rounded-full bg-emerald-200" aria-hidden="true" />}
+            {authLoading ? 'Loading...' : user ? 'Account' : 'Login'}
           </button>
         </div>
 
@@ -150,13 +160,18 @@ export function Navbar() {
             <div className="mt-3 border-t border-slate-100 pt-3">
               <button
                 type="button"
+                disabled={authLoading}
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setIsLoginModalOpen(true);
                 }}
-                className="w-full cursor-pointer rounded-lg bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-emerald-700"
+                className="w-full cursor-pointer rounded-lg bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-75"
               >
-                {demoUser ? `Demo Account: ${demoUser.name}` : 'Login (Demo Prototype)'}
+                {authLoading
+                  ? 'Checking session...'
+                  : user
+                    ? `Account: ${userDisplayName}`
+                    : 'Login / Sign Up'}
               </button>
             </div>
           </nav>

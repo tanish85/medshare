@@ -17,7 +17,7 @@ import { StatusBadge } from '../components/common/StatusBadge';
  */
 export function AiVerificationPage() {
   const {
-    donations,
+    verificationQueue,
     selectedVerificationId,
     setSelectedVerificationId,
     rerunSimulatedCheck,
@@ -25,7 +25,8 @@ export function AiVerificationPage() {
   } = useMedShare();
 
   const activeDonation =
-    donations.find((item) => item.id === selectedVerificationId) || donations[0];
+    verificationQueue.find((item) => item.id === selectedVerificationId) ||
+    verificationQueue[0];
 
   if (!activeDonation) return null;
 
@@ -92,13 +93,13 @@ export function AiVerificationPage() {
         <aside className="space-y-3 lg:col-span-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-sm font-bold tracking-wide text-slate-700 uppercase">
-              Intake Queue ({donations.length})
+              Intake Queue ({verificationQueue.length})
             </h2>
             <span className="text-xs text-slate-500">Select to inspect</span>
           </div>
 
           <div className="space-y-2.5">
-            {donations.map((item) => {
+            {verificationQueue.map((item) => {
               const isSelected = item.id === activeDonation.id;
               return (
                 <button

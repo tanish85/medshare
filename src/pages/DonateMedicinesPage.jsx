@@ -19,6 +19,16 @@ const PARTNER_FACILITIES = [
   'Riverview Medical Center (Chicago, IL)',
 ];
 
+const DOSAGE_FORMS = [
+  'Tablets',
+  'Capsules',
+  'Inhaler',
+  'Oral Solution / Syrup',
+  'Powder Sachets',
+  'Topical Cream / Ointment',
+  'Drops',
+];
+
 const SAMPLE_PACKAGING_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="260" viewBox="0 0 480 260">
     <rect width="480" height="260" rx="16" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
@@ -34,11 +44,12 @@ const SAMPLE_PACKAGING_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
 
 const INITIAL_FORM = {
   medicineName: '',
+  strength: '',
+  dosageForm: 'Tablets',
   manufacturer: '',
   batchNumber: '',
   expiryDate: '',
   quantity: '2',
-  unitLabel: 'sealed boxes',
   targetPartner: PARTNER_FACILITIES[0],
   imagePreviewUrl: '',
   imageFileName: '',
@@ -46,13 +57,23 @@ const INITIAL_FORM = {
 };
 
 /**
- * Donation intake form with packaging image upload and live simulated verification status.
+ * Donation intake form connected to Supabase public.donations with required validation,
+ * authenticated submitted_by enforcement, packaging preview, and database status display.
  */
 export function DonateMedicinesPage() {
-  const { donations, addDonation, navigateTo } = useMedShare();
+  const {
+    user,
+    authLoading,
+    setIsLoginModalOpen,
+    donations,
+    submitDonation,
+    navigateTo,
+  } = useMedShare();
+
   const [form, setForm] = useState(INITIAL_FORM);
   const [formError, setFormError] = useState('');
-  const [latestSubmission, setLatestSubmission] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [latestResult, setLatestResult] = useState(null);
 
   const handleFieldChange = (field) => (e) => {
     const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
@@ -88,29 +109,72 @@ export function DonateMedicinesPage() {
     setFormError('');
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (
-      !form.medicineName.trim() ||
-      !form.manufacturer.trim() ||
-      !form.batchNumber.trim() ||
-      !form.expiryDate ||
-      Number(form.quantity) < 1
-    ) {
-      setFormError('Please complete all required medicine, batch, expiry, and quantity fields.');
-      return;
-    }
-    if (!form.safetyConfirmed) {
-      setFormError('Please confirm the prototype safety acknowledgment before submitting.');
+    setFormError('');
+
+    if (!user) {
+      setFormError('Please sign in to submit a medicine donation.');
+      setIsLoginModalOpen(true);
       return;
     }
 
-    const created = addDonation(form);
-    setLatestSubmission(created);
-    setForm(INITIAL_FORM);
+    const trimmedName = form.medicineName.trim();
+    const trimmedStrength = form.strength.trim();
+    const trimmedDosageForm = form.dosageForm.trim();
+    const parsedQuantity = Number(form.quantity);
+
+    if (!trimmedName || !trimmedStrength || !trimmedDosageForm || !form.expiryDate) {
+      setFormError(
+        'Please complete all required fields: medicine name, strength, dosage form, and expiry date.'
+      );
+      return;
+    }
+
+    if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
+      setFormError('Please enter a valid whole-number quantity of at least 1.');
+      return;
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (form.expiryDate < todayStr) {
+      setFormError('Expiry date cannot be in the past; expired medicines cannot be donated.');
+      return;
+    }
+
+    if (!form.safetyConfirmed) {
+      setFormError('Please confirm the safety acknowledgment before submitting.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await submitDonation({
+        medicineName: trimmedName,
+        strength: trimmedStrength,
+        dosageForm: trimmedDosageForm,
+        quantity: parsedQuantity,
+        expiryDate: form.expiryDate,
+        manufacturer: form.manufacturer,
+        batchNumber: form.batchNumber,
+        targetPartner: form.targetPartner,
+        imagePreviewUrl: form.imagePreviewUrl,
+        imageFileName: form.imageFileName,
+      });
+
+      if (result.error) {
+        setFormError(result.error);
+        return;
+      }
+
+      setLatestResult(result);
+      setForm(INITIAL_FORM);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const highlightedDonation = latestSubmission || donations[0];
+  const highlightedDonation = latestResult?.donation || donations[0] || null;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -123,10 +187,33 @@ export function DonateMedicinesPage() {
           Donate Medicines
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm text-slate-600">
-          Log unopened, unexpired medicine details for simulated pre-screening and verified
-          partner drop-off review. No peer-to-peer transfers or payments occur.
+          Log unopened, unexpired medicine details for verified partner drop-off review. No
+          medicine sales, payments, or peer-to-peer transfers occur.
         </p>
       </div>
+
+      {/* Sign-in Prompt when unauthenticated */}
+      {!authLoading && !user && (
+        <div className="mt-6 flex flex-col justify-between gap-3 rounded-2xl border border-clinical-100 bg-clinical-50/80 p-4 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-3">
+            <ShieldCheckIcon className="mt-0.5 h-5 w-5 shrink-0 text-clinical-700" />
+            <div className="text-xs text-slate-700">
+              <p className="font-bold text-clinical-900">Authentication Required to Submit</p>
+              <p className="mt-0.5">
+                Sign in with your Supabase account so your donation is securely recorded under
+                your user ID.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsLoginModalOpen(true)}
+            className="shrink-0 cursor-pointer rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+          >
+            Sign In / Create Account
+          </button>
+        </div>
+      )}
 
       <div className="mt-8 grid gap-8 lg:grid-cols-12">
         {/* Left: Donation Form */}
@@ -139,7 +226,7 @@ export function DonateMedicinesPage() {
               Medicine Submission Details
             </h2>
             <span className="rounded-full bg-clinical-50 px-2.5 py-1 text-xs font-medium text-clinical-800">
-              Demo Intake Form
+              Supabase Intake
             </span>
           </div>
 
@@ -156,15 +243,83 @@ export function DonateMedicinesPage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <label htmlFor="med-name" className="block text-xs font-semibold text-slate-700">
-                Medicine Name &amp; Strength *
+                Medicine Name *
               </label>
               <input
                 id="med-name"
                 type="text"
+                required
                 value={form.medicineName}
                 onChange={handleFieldChange('medicineName')}
-                placeholder="e.g., Metformin Hydrochloride 500mg"
+                placeholder="e.g., Metformin Hydrochloride"
                 className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="med-strength" className="block text-xs font-semibold text-slate-700">
+                Strength *
+              </label>
+              <input
+                id="med-strength"
+                type="text"
+                required
+                value={form.strength}
+                onChange={handleFieldChange('strength')}
+                placeholder="e.g., 500 mg"
+                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="med-dosage-form"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Dosage Form *
+              </label>
+              <select
+                id="med-dosage-form"
+                required
+                value={form.dosageForm}
+                onChange={handleFieldChange('dosageForm')}
+                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+              >
+                {DOSAGE_FORMS.map((dosage) => (
+                  <option key={dosage} value={dosage}>
+                    {dosage}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="med-quantity" className="block text-xs font-semibold text-slate-700">
+                Quantity *
+              </label>
+              <input
+                id="med-quantity"
+                type="number"
+                required
+                min={1}
+                step={1}
+                value={form.quantity}
+                onChange={handleFieldChange('quantity')}
+                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="med-expiry" className="block text-xs font-semibold text-slate-700">
+                Expiry Date *
+              </label>
+              <input
+                id="med-expiry"
+                type="date"
+                required
+                value={form.expiryDate}
+                onChange={handleFieldChange('expiryDate')}
+                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
               />
             </div>
 
@@ -173,7 +328,7 @@ export function DonateMedicinesPage() {
                 htmlFor="med-manufacturer"
                 className="block text-xs font-semibold text-slate-700"
               >
-                Manufacturer *
+                Manufacturer (Optional for Pre-Screen)
               </label>
               <input
                 id="med-manufacturer"
@@ -187,7 +342,7 @@ export function DonateMedicinesPage() {
 
             <div>
               <label htmlFor="med-batch" className="block text-xs font-semibold text-slate-700">
-                Batch / Lot Number *
+                Batch / Lot Number (Optional for Pre-Screen)
               </label>
               <input
                 id="med-batch"
@@ -199,57 +354,9 @@ export function DonateMedicinesPage() {
               />
             </div>
 
-            <div>
-              <label htmlFor="med-expiry" className="block text-xs font-semibold text-slate-700">
-                Expiry Date *
-              </label>
-              <input
-                id="med-expiry"
-                type="date"
-                value={form.expiryDate}
-                onChange={handleFieldChange('expiryDate')}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label
-                  htmlFor="med-quantity"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Quantity *
-                </label>
-                <input
-                  id="med-quantity"
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={form.quantity}
-                  onChange={handleFieldChange('quantity')}
-                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="med-unit" className="block text-xs font-semibold text-slate-700">
-                  Packaging Unit
-                </label>
-                <select
-                  id="med-unit"
-                  value={form.unitLabel}
-                  onChange={handleFieldChange('unitLabel')}
-                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2.5 text-sm text-slate-800 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
-                >
-                  <option value="sealed boxes">Sealed boxes</option>
-                  <option value="blister packs">Blister packs</option>
-                  <option value="unopened bottles">Bottles</option>
-                </select>
-              </div>
-            </div>
-
             <div className="sm:col-span-2">
               <label htmlFor="med-partner" className="block text-xs font-semibold text-slate-700">
-                Verified Drop-Off / Review Partner
+                Preferred Drop-Off / Review Partner
               </label>
               <select
                 id="med-partner"
@@ -266,11 +373,11 @@ export function DonateMedicinesPage() {
             </div>
           </div>
 
-          {/* Packaging Image Upload */}
+          {/* Packaging Image Preview */}
           <div>
             <div className="flex items-center justify-between">
               <label htmlFor="med-image" className="block text-xs font-semibold text-slate-700">
-                Medicine Packaging Image (Front / Batch Label)
+                Medicine Packaging Image Preview (Local Demo)
               </label>
               <button
                 type="button"
@@ -337,119 +444,120 @@ export function DonateMedicinesPage() {
               className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
             <span>
-              I confirm this submission uses demonstration data, involves zero payment or
-              peer-to-peer transfer, and requires licensed pharmacist inspection before any
-              redistribution.
+              I confirm this submission involves zero medicine sales, payments, or peer-to-peer
+              transfers, and requires licensed pharmacist verification before redistribution.
             </span>
           </label>
 
           <button
             type="submit"
-            className="w-full cursor-pointer rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
+            disabled={submitting}
+            className="w-full cursor-pointer rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Submit for Simulated Pre-Screening
+            {submitting ? 'Submitting donation...' : 'Submit Medicine Donation'}
           </button>
         </form>
 
-        {/* Right: Verification Status Panel */}
+        {/* Right: Database Record & Verification Status Panel */}
         <aside className="space-y-6 lg:col-span-5">
-          {latestSubmission && (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5">
+          {latestResult?.donation && (
+            <div
+              role="status"
+              className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5"
+            >
               <div className="flex items-start gap-3">
                 <CheckCircleIcon className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
                 <div>
                   <h2 className="font-display text-base font-bold text-slate-900">
-                    Submission Logged in Prototype
+                    Donation Saved to Supabase
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-700">
-                    <strong>{latestSubmission.medicineName}</strong> has undergone initial
-                    simulated pre-screening and is now queued for partner verification.
+                    <strong>
+                      {latestResult.donation.medicine_name} ({latestResult.donation.strength})
+                    </strong>{' '}
+                    has been recorded under your account and refreshed in your dashboard.
                   </p>
                 </div>
               </div>
             </div>
           )}
 
-          {highlightedDonation && (
+          {highlightedDonation ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
               <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-clinical-700 uppercase">
                     <FileCheckIcon className="h-4 w-4" />
-                    Verification Status
+                    Database Record Status
                   </span>
                   <h2 className="mt-1 font-display text-lg font-bold text-slate-900">
-                    {highlightedDonation.medicineName}
+                    {highlightedDonation.medicine_name}{' '}
+                    <span className="text-emerald-700">{highlightedDonation.strength}</span>
                   </h2>
                 </div>
-                <StatusBadge label={highlightedDonation.verificationStatus} />
+                <StatusBadge label={highlightedDonation.status || 'pending'} />
               </div>
 
               <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
                 <div className="rounded-xl bg-slate-50 p-3">
-                  <dt className="text-slate-500">Batch Number</dt>
+                  <dt className="text-slate-500">Dosage Form</dt>
                   <dd className="mt-0.5 font-semibold text-slate-900">
-                    {highlightedDonation.batchNumber}
+                    {highlightedDonation.dosage_form}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <dt className="text-slate-500">Quantity</dt>
+                  <dd className="mt-0.5 font-semibold text-slate-900">
+                    {highlightedDonation.quantity}
                   </dd>
                 </div>
                 <div className="rounded-xl bg-slate-50 p-3">
                   <dt className="text-slate-500">Expiry Date</dt>
                   <dd className="mt-0.5 font-semibold text-slate-900">
-                    {highlightedDonation.expiryDate}
+                    {highlightedDonation.expiry_date}
                   </dd>
                 </div>
-                <div className="col-span-2 rounded-xl bg-slate-50 p-3">
-                  <dt className="text-slate-500">Assigned Verification Partner</dt>
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <dt className="text-slate-500">Submitted On</dt>
                   <dd className="mt-0.5 font-semibold text-slate-900">
-                    {highlightedDonation.targetPartner}
+                    {(highlightedDonation.created_at || '').slice(0, 10) || 'Just now'}
                   </dd>
                 </div>
               </dl>
 
-              <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-4">
-                <p className="text-xs font-semibold text-slate-800">
-                  Simulated Pre-Screening Snapshot
-                </p>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-600">Name Matching</span>
-                  <StatusBadge label={highlightedDonation.simulatedChecks.nameMatch.status} />
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-600">Expiry Threshold Check</span>
-                  <StatusBadge label={highlightedDonation.simulatedChecks.expiryCheck.status} />
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-600">Packaging Completeness</span>
-                  <StatusBadge label={highlightedDonation.simulatedChecks.packagingCheck.status} />
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-600">Prescription Classification</span>
-                  <StatusBadge
-                    label={highlightedDonation.simulatedChecks.prescriptionStatus.status}
-                  />
-                </div>
-              </div>
-
               <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
                 <button
                   type="button"
-                  onClick={() =>
-                    navigateTo('verification', { verificationId: highlightedDonation.id })
-                  }
-                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-clinical-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-clinical-800"
+                  onClick={() => navigateTo('dashboard')}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
                 >
-                  <SparklesIcon className="h-4 w-4 text-emerald-400" />
-                  Inspect in AI Dashboard
+                  View in Dashboard
+                  <ArrowRightIcon className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigateTo('dashboard')}
+                  onClick={() =>
+                    navigateTo('verification', {
+                      verificationId: latestResult?.previewId,
+                    })
+                  }
                   className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  User Dashboard
-                  <ArrowRightIcon className="h-3.5 w-3.5" />
+                  <SparklesIcon className="h-4 w-4 text-emerald-600" />
+                  AI Pre-Screen Demo
                 </button>
               </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 text-xs leading-relaxed text-slate-600 shadow-xs">
+              <p className="font-display text-sm font-bold text-slate-900">
+                No Donations Submitted Yet
+              </p>
+              <p className="mt-1.5">
+                {user
+                  ? 'Your submitted medicine donations and their live database statuses will appear here.'
+                  : 'Sign in and submit the form to store your donation record in Supabase.'}
+              </p>
             </div>
           )}
 
@@ -459,12 +567,11 @@ export function DonateMedicinesPage() {
               <ShieldCheckIcon className="mt-0.5 h-5 w-5 shrink-0 text-clinical-700" />
               <div className="text-xs leading-relaxed text-slate-700">
                 <p className="font-semibold text-clinical-900">
-                  Simulated Pre-Screening Only
+                  Verified Organization Oversight
                 </p>
                 <p className="mt-1">
-                  Automated checks help organize intake records. They cannot verify medicine
-                  authenticity, storage integrity, or medical suitability. Physical inspection by
-                  a licensed pharmacist is mandatory.
+                  Submitted donations remain pending until physically inspected and cleared by a
+                  licensed pharmacist or accredited partner facility.
                 </p>
               </div>
             </div>

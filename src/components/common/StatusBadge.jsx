@@ -6,32 +6,42 @@ const TONE_CLASSES = {
 };
 
 const STATUS_TO_TONE = {
-  Available: 'emerald',
-  Passed: 'emerald',
-  Matched: 'emerald',
-  'Cleared by Partner Pharmacist': 'emerald',
-  'Approved for Partner Pickup': 'emerald',
-  Hospital: 'blue',
-  Pharmacy: 'emerald',
-  NGO: 'blue',
-  'Pre-Screened — Awaiting Pharmacist': 'blue',
-  'Under Partner Review': 'blue',
-  'Submitted (Demo)': 'blue',
-  'OTC / Pharmacist Review': 'blue',
-  'Low Stock': 'amber',
-  Warning: 'amber',
-  'Flagged for Expiry Review': 'amber',
-  'Needs Review': 'amber',
-  'Pending Manual Intake Review': 'amber',
-  'Prescription Required': 'slate',
-  'Strict Rx Required': 'amber',
+  available: 'emerald',
+  passed: 'emerald',
+  matched: 'emerald',
+  approved: 'emerald',
+  verified: 'emerald',
+  cleared: 'emerald',
+  'cleared by partner pharmacist': 'emerald',
+  'approved for partner pickup': 'emerald',
+  hospital: 'blue',
+  pharmacy: 'emerald',
+  ngo: 'blue',
+  pending: 'blue',
+  submitted: 'blue',
+  under_review: 'blue',
+  in_review: 'blue',
+  'pre-screened — awaiting pharmacist': 'blue',
+  'under partner review': 'blue',
+  'submitted (demo)': 'blue',
+  'otc / pharmacist review': 'blue',
+  'low stock': 'amber',
+  warning: 'amber',
+  flagged: 'amber',
+  rejected: 'amber',
+  'flagged for expiry review': 'amber',
+  'needs review': 'amber',
+  'pending manual intake review': 'amber',
+  'prescription required': 'slate',
+  'strict rx required': 'amber',
 };
 
 /**
- * Consistent semantic status pill for availability, organization roles, and checks.
+ * Consistent semantic status pill for availability, organization roles, and DB/demo statuses.
  */
 export function StatusBadge({ label, tone, className = '' }) {
-  const resolvedTone = tone || STATUS_TO_TONE[label] || 'slate';
+  const normalizedKey = typeof label === 'string' ? label.trim().toLowerCase() : '';
+  const resolvedTone = tone || STATUS_TO_TONE[normalizedKey] || 'slate';
   return (
     <span
       className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${TONE_CLASSES[resolvedTone]} ${className}`}
