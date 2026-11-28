@@ -4,7 +4,6 @@ import { supabase } from '../lib/supabaseClient';
 import {
   INITIAL_ACTIVITY,
   INITIAL_DONATIONS,
-  INITIAL_REQUESTS,
   MEDICINE_LISTINGS,
 } from '../constants/mockData';
 
@@ -78,6 +77,18 @@ function deriveVerificationStatus(checks) {
   return 'Pre-Screened — Awaiting Pharmacist';
 }
 
+function formatSupabaseRpcError(error, fallbackMessage) {
+  const message = error?.message || fallbackMessage;
+  if (
+    error?.code === 'PGRST202' ||
+    error?.code === '42883' ||
+    /could not find the function/i.test(message)
+  ) {
+    return 'Organization registration RPC is not deployed in Supabase yet. Run the SQL migration in supabase/migrations/001_organization_registration_rpc.sql first.';
+  }
+  return message;
+}
+
 function formatSupabaseAuthError(error) {
   const message = error?.message || 'Authentication request failed. Please try again.';
   if (/email not confirmed/i.test(message)) {
@@ -97,7 +108,12 @@ export function MedShareProvider({ children }) {
   const [donationsLoading, setDonationsLoading] = useState(false);
   const [donationsError, setDonationsError] = useState(null);
   const [verificationQueue, setVerificationQueue] = useState(INITIAL_DONATIONS);
-  const [requests, setRequests] = useState(INITIAL_REQUESTS);
+  const [requests, setRequests] = useState([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestsError, setRequestsError] = useState(null);
+  const [organizations, setOrganizations] = useState([]);
+  const [organizationsLoading, setOrganizationsLoading] = useState(false);
+  const [organizationsError, setOrganizationsError] = useState(null);
   const [activityLog, setActivityLog] = useState(INITIAL_ACTIVITY);
   const [selectedVerificationId, setSelectedVerificationId] = useState(INITIAL_DONATIONS[0].id);
   const [user, setUser] = useState(null);
@@ -210,6 +226,76 @@ export function MedShareProvider({ children }) {
     }
   }, []);
 
+  const fetchRequests = useCallback(async (targetUserId) => {
+    if (!targetUserId) {
+      setRequests([]);
+      setRequestsError(null);
+      setRequestsLoading(false);
+      return [];
+    }
+
+    setRequestsLoading(true);
+    setRequestsError(null);
+
+    try {
+      const { data, error } = await supabase
+        .from('assistance_requests')
+        .select('*')
+        .eq('requested_by', targetUserId)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        setRequests([]);
+        setRequestsError(error.message || 'Unable to load your assistance requests.');
+        return [];
+      }
+
+      const rows = Array.isArray(data) ? data : [];
+      setRequests(rows);
+      return rows;
+    } catch {
+      setRequests([]);
+      setRequestsError('Unable to load your assistance requests. Please try again.');
+      return [];
+    } finally {
+      setRequestsLoading(false);
+    }
+  }, []);
+
+  const fetchOrganizations = useCallback(async (targetUserId) => {
+    if (!targetUserId) {
+      setOrganizations([]);
+      setOrganizationsError(null);
+      setOrganizationsLoading(false);
+      return [];
+    }
+
+    setOrganizationsLoading(true);
+    setOrganizationsError(null);
+
+    try {
+      const { data, error } = await supabase.rpc('get_my_organizations');
+
+      if (error) {
+        setOrganizations([]);
+        setOrganizationsError(
+          formatSupabaseRpcError(error, 'Unable to load your organization registrations.')
+        );
+        return [];
+      }
+
+      const rows = Array.isArray(data) ? data : [];
+      setOrganizations(rows);
+      return rows;
+    } catch {
+      setOrganizations([]);
+      setOrganizationsError('Unable to load your organization registrations. Please try again.');
+      return [];
+    } finally {
+      setOrganizationsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let isCancelled = false;
 
@@ -222,6 +308,12 @@ export function MedShareProvider({ children }) {
           setDonations([]);
           setDonationsError(null);
           setDonationsLoading(false);
+          setRequests([]);
+          setRequestsError(null);
+          setRequestsLoading(false);
+          setOrganizations([]);
+          setOrganizationsError(null);
+          setOrganizationsLoading(false);
         }
         return;
       }
@@ -230,9 +322,13 @@ export function MedShareProvider({ children }) {
       setProfileError(null);
       setDonationsLoading(true);
       setDonationsError(null);
+      setRequestsLoading(true);
+      setRequestsError(null);
+      setOrganizationsLoading(true);
+      setOrganizationsError(null);
 
       try {
-        const [profileRes, donationsRes] = await Promise.all([
+        const [profileRes, donationsRes, requestsRes, organizationsRes] = await Promise.all([
           supabase
             .from('profiles')
             .select('id, display_name')
@@ -243,6 +339,12 @@ export function MedShareProvider({ children }) {
             .select('*')
             .eq('submitted_by', userId)
             .order('created_at', { ascending: false }),
+          supabase
+            .from('assistance_requests')
+            .select('*')
+            .eq('requested_by', userId)
+            .order('created_at', { ascending: false }),
+          supabase.rpc('get_my_organizations'),
         ]);
 
         if (isCancelled) return;
@@ -260,17 +362,46 @@ export function MedShareProvider({ children }) {
         } else {
           setDonations(Array.isArray(donationsRes.data) ? donationsRes.data : []);
         }
+
+        if (requestsRes.error) {
+          setRequests([]);
+          setRequestsError(
+            requestsRes.error.message || 'Unable to load your assistance requests.'
+          );
+        } else {
+          setRequests(Array.isArray(requestsRes.data) ? requestsRes.data : []);
+        }
+
+        if (organizationsRes.error) {
+          setOrganizations([]);
+          setOrganizationsError(
+            formatSupabaseRpcError(
+              organizationsRes.error,
+              'Unable to load your organization registrations.'
+            )
+          );
+        } else {
+          setOrganizations(Array.isArray(organizationsRes.data) ? organizationsRes.data : []);
+        }
       } catch {
         if (!isCancelled) {
           setProfile(null);
           setProfileError('Unable to load your profile. Please try again.');
           setDonations([]);
           setDonationsError('Unable to load your donations. Please try again.');
+          setRequests([]);
+          setRequestsError('Unable to load your assistance requests. Please try again.');
+          setOrganizations([]);
+          setOrganizationsError(
+            'Unable to load your organization registrations. Please try again.'
+          );
         }
       } finally {
         if (!isCancelled) {
           setProfileLoading(false);
           setDonationsLoading(false);
+          setRequestsLoading(false);
+          setOrganizationsLoading(false);
         }
       }
     };
@@ -291,6 +422,16 @@ export function MedShareProvider({ children }) {
     if (!userId) return [];
     return fetchDonations(userId);
   }, [userId, fetchDonations]);
+
+  const refreshRequests = useCallback(async () => {
+    if (!userId) return [];
+    return fetchRequests(userId);
+  }, [userId, fetchRequests]);
+
+  const refreshOrganizations = useCallback(async () => {
+    if (!userId) return [];
+    return fetchOrganizations(userId);
+  }, [userId, fetchOrganizations]);
 
   const updateProfileDisplayName = useCallback(
     async (nextDisplayName) => {
@@ -501,35 +642,112 @@ export function MedShareProvider({ children }) {
     ]);
   }, []);
 
-  const submitAssistanceRequest = useCallback(({ listing, quantityRequested, notes }) => {
-    const newRequest = {
-      id: `req-${Date.now()}`,
-      medicineName: `${listing.name} ${listing.strength}`,
-      organizationName: listing.organizationName,
-      location: listing.location,
-      quantityRequested: Number(quantityRequested) || 1,
-      submittedAt: new Date().toISOString().slice(0, 10),
-      prescriptionStatus: listing.prescriptionRequired
-        ? 'Prescription Check Required at Partner'
-        : 'OTC — Pending Partner Confirmation',
-      status: 'Submitted (Demo)',
-      notes: notes?.trim() || '',
-    };
+  const submitAssistanceRequest = useCallback(
+    async ({ listing, quantityRequested }) => {
+      if (!userId) {
+        return { error: 'Please sign in before submitting an assistance request.' };
+      }
 
-    setRequests((prev) => [newRequest, ...prev]);
-    setActivityLog((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        timestamp: 'Just now',
-        title: `Assistance request submitted: ${newRequest.medicineName}`,
-        category: 'Assistance Request',
-        detail: `Demo request routed to ${listing.organizationName} (${listing.location}).`,
-      },
-      ...prev,
-    ]);
+      const medicineName = (listing?.name || '').trim();
+      const strength = listing?.strength ? String(listing.strength).trim() : null;
+      const quantity = Number(quantityRequested);
 
-    return newRequest;
-  }, []);
+      if (!medicineName) {
+        return { error: 'Medicine name is required.' };
+      }
+
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        return { error: 'Quantity must be a positive whole number.' };
+      }
+
+      const payload = {
+        requested_by: userId,
+        medicine_name: medicineName,
+        strength: strength || null,
+        quantity,
+      };
+
+      try {
+        const { data, error } = await supabase
+          .from('assistance_requests')
+          .insert(payload)
+          .select('*')
+          .single();
+
+        if (error) {
+          return { error: error.message || 'Failed to submit assistance request.' };
+        }
+
+        await fetchRequests(userId);
+
+        setActivityLog((prev) => [
+          {
+            id: `act-${Date.now()}`,
+            timestamp: 'Just now',
+            title: `Assistance request submitted: ${medicineName}${strength ? ` ${strength}` : ''}`,
+            category: 'Assistance Request',
+            detail: `Saved to public.assistance_requests with status "${data.status ?? 'submitted'}".`,
+          },
+          ...prev,
+        ]);
+
+        return { request: data };
+      } catch {
+        return { error: 'Unable to submit assistance request right now. Please try again.' };
+      }
+    },
+    [userId, fetchRequests]
+  );
+
+  const registerOrganization = useCallback(
+    async ({ name, organizationType }) => {
+      if (!userId) {
+        return { error: 'Please sign in before registering an organization.' };
+      }
+
+      const trimmedName = (name || '').trim();
+      const normalizedType = (organizationType || '').trim().toLowerCase();
+
+      if (trimmedName.length < 2 || trimmedName.length > 150) {
+        return { error: 'Organization name must be between 2 and 150 characters.' };
+      }
+
+      if (!['hospital', 'pharmacy', 'ngo'].includes(normalizedType)) {
+        return { error: 'Please select a valid organization type (hospital, pharmacy, or NGO).' };
+      }
+
+      try {
+        const { data, error } = await supabase.rpc('register_organization', {
+          p_name: trimmedName,
+          p_organization_type: normalizedType,
+        });
+
+        if (error) {
+          return {
+            error: formatSupabaseRpcError(error, 'Failed to register organization.'),
+          };
+        }
+
+        await fetchOrganizations(userId);
+
+        setActivityLog((prev) => [
+          {
+            id: `act-${Date.now()}`,
+            timestamp: 'Just now',
+            title: `Organization registered: ${trimmedName}`,
+            category: 'Organization Registration',
+            detail: `Status: ${data?.verification_status ?? 'pending'} (pending admin verification).`,
+          },
+          ...prev,
+        ]);
+
+        return { organization: data };
+      } catch {
+        return { error: 'Unable to register organization right now. Please try again.' };
+      }
+    },
+    [userId, fetchOrganizations]
+  );
 
   const signUpWithEmail = useCallback(async ({ email, password, displayName }) => {
     const trimmedName = displayName.trim();
@@ -623,6 +841,10 @@ export function MedShareProvider({ children }) {
     setProfileError(null);
     setDonations([]);
     setDonationsError(null);
+    setRequests([]);
+    setRequestsError(null);
+    setOrganizations([]);
+    setOrganizationsError(null);
     return {};
   }, []);
 
@@ -640,6 +862,14 @@ export function MedShareProvider({ children }) {
       submitDonation,
       verificationQueue,
       requests,
+      requestsLoading,
+      requestsError,
+      refreshRequests,
+      organizations,
+      organizationsLoading,
+      organizationsError,
+      refreshOrganizations,
+      registerOrganization,
       activityLog,
       selectedVerificationId,
       setSelectedVerificationId,
@@ -671,6 +901,14 @@ export function MedShareProvider({ children }) {
       submitDonation,
       verificationQueue,
       requests,
+      requestsLoading,
+      requestsError,
+      refreshRequests,
+      organizations,
+      organizationsLoading,
+      organizationsError,
+      refreshOrganizations,
+      registerOrganization,
       activityLog,
       selectedVerificationId,
       rerunSimulatedCheck,

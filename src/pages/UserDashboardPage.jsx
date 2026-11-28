@@ -30,9 +30,22 @@ function isDonationCleared(status) {
   return typeof status === 'string' && CLEARED_STATUSES.has(status.trim().toLowerCase());
 }
 
+function formatCreatedAtDate(value) {
+  if (!value) return 'Recently submitted';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return String(value).slice(0, 10);
+  }
+  return parsed.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
 /**
- * User Dashboard summarizing profile details, actual Supabase public.donations records,
- * submitted demo assistance requests, verification progress, and live activity.
+ * User Dashboard summarizing profile details, actual Supabase public.donations and
+ * public.assistance_requests records, verification progress, and live activity.
  */
 export function UserDashboardPage() {
   const {
@@ -51,6 +64,9 @@ export function UserDashboardPage() {
     donationsError,
     refreshDonations,
     requests,
+    requestsLoading,
+    requestsError,
+    refreshRequests,
     activityLog,
     navigateTo,
   } = useMedShare();
@@ -275,8 +291,12 @@ export function UserDashboardPage() {
             <span>Requests Submitted</span>
             <FileCheckIcon className="h-4 w-4 text-clinical-600" />
           </div>
-          <p className="mt-2 font-display text-3xl font-bold text-slate-900">{requests.length}</p>
-          <p className="mt-1 text-xs text-slate-500">Demo assistance requests</p>
+          <p className="mt-2 font-display text-3xl font-bold text-slate-900">
+            {requestsLoading ? '—' : requests.length}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            {user ? 'Saved in public.assistance_requests' : 'Sign in to view your requests'}
+          </p>
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
@@ -420,6 +440,22 @@ export function UserDashboardPage() {
                 </button>
               </div>
 
+              <div className="rounded-2xl border border-clinical-100 bg-clinical-50/70 p-5 text-xs leading-relaxed text-slate-700">
+                <p className="font-bold text-clinical-900">
+                  Represent a Hospital, Pharmacy, or NGO?
+                </p>
+                <p className="mt-1">
+                  Submit an organization registration for platform administrator verification.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('register-organization')}
+                  className="mt-3 cursor-pointer rounded-xl border border-clinical-200 bg-white px-3.5 py-2 text-xs font-semibold text-clinical-800 transition-colors hover:bg-clinical-100/60"
+                >
+                  Register Organization &rarr;
+                </button>
+              </div>
+
               <div className="rounded-2xl border border-emerald-100 bg-emerald-50/60 p-5 text-xs leading-relaxed text-slate-700">
                 <div className="flex items-center gap-2 font-bold text-emerald-900">
                   <ShieldCheckIcon className="h-4 w-4 text-emerald-700" />
@@ -548,42 +584,108 @@ export function UserDashboardPage() {
         {activeTab === 'requests' && (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
             <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                Requests Submitted ({requests.length})
-              </h2>
-              <button
-                type="button"
-                onClick={() => navigateTo('find')}
-                className="cursor-pointer self-start rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 sm:self-auto"
-              >
-                Browse Medicines
-              </button>
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Requests Submitted ({requests.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Live records fetched from{' '}
+                  <code className="font-mono">public.assistance_requests</code>
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() => refreshRequests()}
+                    className="cursor-pointer rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Refresh
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigateTo('find')}
+                  className="cursor-pointer rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  Browse Medicines
+                </button>
+              </div>
             </div>
 
-            <div className="mt-4 space-y-3">
-              {requests.map((req) => (
-                <div
-                  key={req.id}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200/80 p-4 sm:flex-row sm:items-center"
+            {!user ? (
+              <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center">
+                <p className="text-sm font-semibold text-slate-900">
+                  Sign in to view your assistance requests
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Assistance request records are scoped strictly to your authenticated Supabase
+                  user ID.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setIsLoginModalOpen(true)}
+                  className="mt-4 cursor-pointer rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-display text-base font-bold text-slate-900">
-                        {req.medicineName}
-                      </h3>
-                      <StatusBadge label={req.status} />
+                  Sign In
+                </button>
+              </div>
+            ) : requestsLoading ? (
+              <p className="mt-5 text-sm text-slate-500">
+                Loading your assistance requests from Supabase...
+              </p>
+            ) : requestsError ? (
+              <div
+                role="alert"
+                className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950"
+              >
+                <AlertTriangleIcon className="h-4 w-4 shrink-0 text-amber-700" />
+                <span className="flex-1">{requestsError}</span>
+                <button
+                  type="button"
+                  onClick={() => refreshRequests()}
+                  className="cursor-pointer rounded-lg border border-amber-300 bg-white px-3 py-1 font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : requests.length === 0 ? (
+              <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center">
+                <p className="text-sm font-semibold text-slate-900">
+                  No assistance requests submitted yet
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Browse available listings on Find Medicines to submit a request.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {requests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200/80 p-4 sm:flex-row sm:items-center"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-display text-base font-bold text-slate-900">
+                          {req.medicine_name}
+                          {req.strength ? (
+                            <span className="ml-1.5 font-semibold text-emerald-700">
+                              {req.strength}
+                            </span>
+                          ) : null}
+                        </h3>
+                        <StatusBadge label={req.status || 'submitted'} />
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600">
+                        Quantity: <strong>{req.quantity}</strong> · Submitted{' '}
+                        {formatCreatedAtDate(req.created_at)}
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-600">
-                      Partner: <strong>{req.organizationName}</strong> ({req.location}) · Qty:{' '}
-                      {req.quantityRequested}
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {req.prescriptionStatus} · Submitted {req.submittedAt}
-                    </p>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

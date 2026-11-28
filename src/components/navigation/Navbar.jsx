@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { id: 'find', label: 'Find Medicines' },
   { id: 'donate', label: 'Donate Medicines' },
   { id: 'verification', label: 'AI Verification' },
+  { id: 'register-organization', label: 'Register Org' },
   { id: 'about', label: 'About' },
 ];
 
